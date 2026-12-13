@@ -1,0 +1,24 @@
+{
+  "name": "gamedub-ai",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build:icons": "node scripts/generate-icons.mjs",
+    "build": "npm run build:icons && vite build",
+    "preview": "vite preview",
+    "start": "node server.mjs",
+    "typecheck": "tsc --noEmit",
+    "test:api": "node scripts/test-api.mjs"
+  },
+  "dependencies": {
+    "lucide": "^0.469.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.2"
+  }
+}

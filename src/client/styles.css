@@ -1,0 +1,122 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background-color: #090b10;
+  color: #f3f5f9;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", Roboto, sans-serif;
+  overscroll-behavior: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-shell {
+  height: 100dvh;
+  max-height: 100dvh;
+  padding-top: max(12px, calc(env(safe-area-inset-top) + 4px));
+  padding-bottom: max(12px, calc(env(safe-area-inset-bottom) + 4px));
+  padding-left: max(12px, env(safe-area-inset-left));
+  padding-right: max(12px, env(safe-area-inset-right));
+}
+
+.glass {
+  background: rgba(17, 22, 34, 0.86);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+}
+
+.roi-box {
+  position: absolute;
+  border: 2px solid #22d3ee;
+  background: rgba(34, 211, 238, 0.09);
+  border-radius: 10px;
+  touch-action: none;
+  cursor: move;
+  box-shadow: 0 0 0 9999px rgba(4, 7, 14, 0.52);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.roi-box.active-scan {
+  border-color: #34d399;
+  box-shadow: 0 0 0 9999px rgba(4, 7, 14, 0.56), 0 0 18px rgba(52, 211, 153, 0.35);
+}
+
+.roi-handle {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.roi-handle::after {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background: #22d3ee;
+  border: 2px solid #090b10;
+  border-radius: 9999px;
+  box-shadow: 0 0 8px rgba(34, 211, 238, 0.55);
+}
+
+.roi-box.active-scan .roi-handle::after {
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.55);
+}
+
+.roi-handle.nw { top: -13px; left: -13px; cursor: nwse-resize; }
+.roi-handle.ne { top: -13px; right: -13px; cursor: nesw-resize; }
+.roi-handle.sw { bottom: -13px; left: -13px; cursor: nesw-resize; }
+.roi-handle.se { bottom: -13px; right: -13px; cursor: nwse-resize; }
+
+.roi-label {
+  position: absolute;
+  top: -22px;
+  left: 0;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(9, 11, 16, 0.88);
+  color: #67e8f9;
+  border: 1px solid rgba(34, 211, 238, 0.45);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+input[type="range"] {
+  accent-color: #22d3ee;
+}
+
+.pulse-dot {
+  animation: pulseDot 1.3s ease-in-out infinite;
+}
+
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.8); }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
