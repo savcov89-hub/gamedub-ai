@@ -17,14 +17,15 @@ export default async function handler(req, res) {
 
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
   const text = typeof body.text === 'string' ? body.text.trim().slice(0, 400) : '';
-  const voice = typeof body.voice === 'string' ? body.voice.trim() : 'Kore';
+  const voice = typeof body.voice === 'string' ? body.voice.trim() : 'Algieba';
+  const style = typeof body.style === 'string' ? body.style.trim() : 'dub';
 
   if (!text) {
     res.status(400).json({ error: 'Пустой текст для озвучки' });
     return;
   }
 
-  const result = await performGeminiTts({ text, voice, apiKey });
+  const result = await performGeminiTts({ text, voice, style, apiKey });
   if (!result.ok) {
     res.status(result.status || 502).json({ error: result.error || 'TTS failed' });
     return;

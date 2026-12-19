@@ -25,7 +25,7 @@
         <div class="min-w-0">
           <div class="flex items-center gap-1.5">
             <h1 class="text-[15px] font-bold leading-tight tracking-tight truncate">GameDub AI</h1>
-            <span id="ttsBadge" class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-white/8 text-cyan-300 border border-cyan-400/20">iOS</span>
+            <button id="ttsBadge" type="button" title="Переключить голос: Нейро / iOS" class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-cyan-400/15 text-cyan-300 border border-cyan-400/30 active:scale-95 transition">Нейро</button>
           </div>
           <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
             <span id="statusDot" class="w-2 h-2 rounded-full bg-slate-500 inline-block shrink-0"></span>
@@ -118,7 +118,7 @@
       <!-- Top HUD Badges -->
       <div class="absolute top-2 left-2 right-2 flex items-center justify-between gap-1.5 pointer-events-none z-10">
         <span id="modelBadge" class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-black/70 text-slate-200 border border-white/10 backdrop-blur truncate max-w-[58%]">
-          gemini-2.5-flash-lite
+          gemini-3.1-flash-lite
         </span>
         <span id="latencyBadge" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-black/70 text-cyan-300 border border-cyan-400/25 backdrop-blur tabular-nums shrink-0">
           — мс
@@ -205,15 +205,24 @@
 
       <!-- Gemini API Key -->
       <div class="flex flex-col gap-1.5">
-        <div class="flex items-center justify-between">
+        <div class="flex items-center justify-between gap-2">
           <label for="apiKeyInput" class="text-xs font-semibold text-slate-200">Gemini API Key</label>
           <span id="serverKeyStatus" class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/25">
-            Локально в браузере
+            Проверка прокси...
           </span>
         </div>
-        <input id="apiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="AQ.Ab8... или AIza..." class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400" />
+        <input id="apiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="AIza... или AQ.Ab8..." class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400" />
         <p id="apiKeyHint" class="text-[11px] text-slate-400 leading-snug">
-          Хранится только в <code class="text-cyan-300">localStorage</code> вашего iPhone. На сервере ключ можно задать через переменную <code class="text-cyan-300">GEMINI_API_KEY</code>.
+          Если ключ задан в секретах Cloudflare Worker (<code class="text-cyan-300">GEMINI_API_KEY</code>), это поле можно оставить пустым. Иначе ключ сохранится только в памяти этого устройства.
+        </p>
+      </div>
+
+      <!-- Cloudflare Worker Proxy URL -->
+      <div class="flex flex-col gap-1.5">
+        <label for="proxyUrlInput" class="text-xs font-semibold text-slate-200">Бесплатный прокси (Cloudflare Worker)</label>
+        <input id="proxyUrlInput" type="url" autocomplete="off" spellcheck="false" placeholder="https://gamedub-ai-api.savcov89.workers.dev" class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-400" />
+        <p class="text-[11px] text-slate-400 leading-snug">
+          Проксирует запросы к Gemini API без гео-блокировок и хранит секрет на сервере.
         </p>
       </div>
 
@@ -221,9 +230,9 @@
       <div class="flex flex-col gap-1.5">
         <label for="geminiModelSelect" class="text-xs font-semibold text-slate-200">Модель Gemini Vision</label>
         <select id="geminiModelSelect" class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400">
-          <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (по умолчанию)</option>
+          <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (быстрая и дешёвая — по умолчанию)</option>
+          <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (экономичная)</option>
           <option value="gemini-2.5-flash">gemini-2.5-flash (повышенная точность)</option>
-          <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (быстрая, новые ключи AQ.)</option>
           <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (новейшая быстрая)</option>
         </select>
       </div>
@@ -232,17 +241,17 @@
       <div class="flex flex-col gap-1.5">
         <label class="text-xs font-semibold text-slate-200">Движок озвучки</label>
         <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-900 border border-white/10">
-          <button id="ttsEngineIosBtn" type="button" class="py-2 px-2 rounded-lg text-xs font-semibold transition bg-cyan-400 text-slate-950">
-            Голос iOS (быстрее)
+          <button id="ttsEngineNeuralBtn" type="button" class="py-2 px-2 rounded-lg text-xs font-semibold transition bg-cyan-400 text-slate-950">
+            Нейроголос (приятнее)
           </button>
-          <button id="ttsEngineNeuralBtn" type="button" class="py-2 px-2 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white">
-            Нейроголос (живее)
+          <button id="ttsEngineIosBtn" type="button" class="py-2 px-2 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white">
+            Голос iOS (мгновенно)
           </button>
         </div>
       </div>
 
       <!-- iOS Voice Selector -->
-      <div id="iosVoiceGroup" class="flex flex-col gap-1.5">
+      <div id="iosVoiceGroup" class="hidden flex flex-col gap-1.5">
         <div class="flex items-center justify-between">
           <label for="voiceSelect" class="text-xs font-semibold text-slate-200">Русский голос iOS</label>
           <button id="testVoiceBtn" type="button" class="text-[11px] text-cyan-400 hover:text-cyan-300 font-semibold">
@@ -250,12 +259,12 @@
           </button>
         </div>
         <select id="voiceSelect" class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400">
-          <option value="">Автовыбор (русский)</option>
+          <option value="">Автовыбор (Siri / улучшенный)</option>
         </select>
       </div>
 
       <!-- Neural Voice Selector -->
-      <div id="neuralVoiceGroup" class="hidden flex flex-col gap-1.5">
+      <div id="neuralVoiceGroup" class="flex flex-col gap-2">
         <div class="flex items-center justify-between">
           <label for="neuralVoiceSelect" class="text-xs font-semibold text-slate-200">Нейроголос Gemini TTS</label>
           <button id="testNeuralVoiceBtn" type="button" class="text-[11px] text-cyan-400 hover:text-cyan-300 font-semibold">
@@ -263,13 +272,28 @@
           </button>
         </div>
         <select id="neuralVoiceSelect" class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400">
-          <option value="Kore">Kore — чёткий, живой</option>
+          <option value="Algieba">Algieba — бархатный мужской (дубляж)</option>
+          <option value="Sulafat">Sulafat — тёплый мягкий женский</option>
+          <option value="Achird">Achird — дружелюбный мужской</option>
+          <option value="Despina">Despina — плавный приятный женский</option>
+          <option value="Umbriel">Umbriel — спокойный естественный мужской</option>
+          <option value="Aoede">Aoede — живой выразительный женский</option>
+          <option value="Vindemiatrix">Vindemiatrix — нежный мягкий женский</option>
+          <option value="Orus">Orus — глубокий уверенный мужской</option>
           <option value="Puck">Puck — динамичный мужской</option>
-          <option value="Fenrir">Fenrir — глубокий мужской</option>
-          <option value="Aoede">Aoede — выразительный женский</option>
-          <option value="Charon">Charon — спокойный мужской</option>
+          <option value="Fenrir">Fenrir — эмоциональный мужской</option>
+          <option value="Kore">Kore — чёткий дикторский женский</option>
         </select>
-        <p class="text-[11px] text-slate-400">Работает через Gemini TTS (WAV). Задержка выше (~1.5–2.5 с), но интонация живее.</p>
+        <div class="flex flex-col gap-1">
+          <label for="voiceStyleSelect" class="text-xs font-semibold text-slate-200">Интонация и подача</label>
+          <select id="voiceStyleSelect" class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400">
+            <option value="dub">Живой кинодубляж (рекомендуем)</option>
+            <option value="warm">Тёплый и мягкий</option>
+            <option value="action">Динамичный экшен</option>
+            <option value="calm">Спокойный рассказчик</option>
+          </select>
+        </div>
+        <p class="text-[11px] text-slate-400">Студийный нейроголос Gemini 3.8 Flash-Lite TTS (WAV с мягким затуханием и кэшем повторов).</p>
       </div>
 
       <!-- Speed & Interval -->
@@ -277,9 +301,9 @@
         <div class="flex flex-col gap-1">
           <div class="flex justify-between text-xs">
             <span class="text-slate-300">Скорость речи</span>
-            <span id="rateVal" class="text-cyan-300 font-semibold tabular-nums">1.15×</span>
+            <span id="rateVal" class="text-cyan-300 font-semibold tabular-nums">1.00×</span>
           </div>
-          <input id="rateSlider" type="range" min="0.8" max="1.8" step="0.05" value="1.15" class="w-full" />
+          <input id="rateSlider" type="range" min="0.8" max="1.6" step="0.05" value="1.0" class="w-full" />
         </div>
         <div class="flex flex-col gap-1">
           <div class="flex justify-between text-xs">
@@ -330,7 +354,7 @@
           <strong class="text-white">Добавьте на экран «Домой»:</strong> в Safari нажмите кнопку «Поделиться» (квадрат со стрелкой вверх) → <strong class="text-white">«На экран «Домой»»</strong>. Приложение откроется на весь экран без адресной строки.
         </li>
         <li>
-          <strong class="text-white">Укажите Gemini API Key:</strong> нажмите иконку настроек в правом верхнем углу и вставьте ключ из Google AI Studio (<code class="px-1 py-0.5 rounded bg-white/10 text-cyan-300">AQ....</code>). Ключ сохранится только в памяти вашего iPhone.
+          <strong class="text-white">Ключ Gemini API:</strong> если <code class="px-1 py-0.5 rounded bg-white/10 text-cyan-300">GEMINI_API_KEY</code> добавлен в секреты бесплатного Cloudflare Worker, на iPhone ничего вводить не нужно — всё работает сразу. Либо вставьте свой ключ в «Настройки».
         </li>
         <li>
           <strong class="text-white">Наведите на телевизор:</strong> переключите источник на «Камера», подгоните зум и голубую рамку под строку субтитров, затем нажмите <strong class="text-white">«Запустить озвучку»</strong>.

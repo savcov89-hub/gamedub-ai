@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gamedub-ai-v1';
+const CACHE_NAME = 'gamedub-ai-v2';
 const SHELL_ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {

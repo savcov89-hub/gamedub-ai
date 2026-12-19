@@ -19,11 +19,14 @@ import {
 } from 'lucide';
 import {
   ApiError,
+  DEFAULT_PROXY_URL,
   detectServerConfig,
+  normalizeProxyUrl,
   runOcrRequest,
   type GeminiModelId,
   type LanguageMode,
-  type ServerConfig
+  type ServerConfig,
+  type VoiceStyleId
 } from './api';
 import { DemoTvRenderer } from './demoTv';
 import { isDuplicateSubtitle } from './fuzzy';
@@ -59,7 +62,8 @@ interface HistoryItem {
 }
 
 const DEFAULT_ROI: RoiRect = { x: 0.1, y: 0.64, w: 0.8, h: 0.28 };
-const PREFS_KEY = 'gamedub_ai_prefs_v3';
+const PREFS_KEY = 'gamedub_ai_prefs_v4';
+const LEGACY_PREFS_KEY = 'gamedub_ai_prefs_v3';
 const MAX_HISTORY = 10;
 
 interface AppState {
@@ -71,10 +75,12 @@ interface AppState {
   hardwareZoom: number;
   digitalZoom: number;
   customApiKey: string;
+  proxyUrl: string;
   geminiModel: GeminiModelId;
   ttsEngine: TtsEngine;
   iosVoiceName: string;
   neuralVoice: string;
+  voiceStyle: VoiceStyleId;
   rate: number;
   intervalMs: number;
   interrupt: boolean;
@@ -100,11 +106,13 @@ const state: AppState = {
   hardwareZoom: 1.0,
   digitalZoom: 1.0,
   customApiKey: '',
-  geminiModel: 'gemini-2.5-flash-lite',
-  ttsEngine: 'ios',
+  proxyUrl: DEFAULT_PROXY_URL,
+  geminiModel: 'gemini-3.1-flash-lite',
+  ttsEngine: 'neural',
   iosVoiceName: '',
-  neuralVoice: 'Kore',
-  rate: 1.15,
+  neuralVoice: 'Algieba',
+  voiceStyle: 'dub',
+  rate: 1.0,
   intervalMs: 1000,
   interrupt: true,
   showCropPreview: true,
@@ -116,7 +124,12 @@ const state: AppState = {
   loopTimer: null,
   cameraStream: null,
   wakeLock: null,
-  serverConfig: { backendAvailable: false, serverKeyConfigured: false },
+  serverConfig: {
+    backendAvailable: false,
+    serverKeyConfigured: false,
+    apiBaseUrl: '',
+    isCloudflareProxy: false
+  },
   fallbackNotified: false
 };
 
@@ -129,7 +142,7 @@ function byId<T extends HTMLElement>(id: string): T {
 const el = {
   statusDot: byId<HTMLSpanElement>('statusDot'),
   statusText: byId<HTMLSpanElement>('statusText'),
-  ttsBadge: byId<HTMLSpanElement>('ttsBadge'),
+  ttsBadge: byId<HTMLButtonElement>('ttsBadge'),
   keyAlertDot: byId<HTMLSpanElement>('keyAlertDot'),
   modeEnRuBtn: byId<HTMLButtonElement>('modeEnRuBtn'),
   modeRuOnlyBtn: byId<HTMLButtonElement>('modeRuOnlyBtn'),
@@ -175,6 +188,7 @@ const el = {
   serverKeyStatus: byId<HTMLSpanElement>('serverKeyStatus'),
   apiKeyInput: byId<HTMLInputElement>('apiKeyInput'),
   apiKeyHint: byId<HTMLParagraphElement>('apiKeyHint'),
+  proxyUrlInput: byId<HTMLInputElement>('proxyUrlInput'),
   geminiModelSelect: byId<HTMLSelectElement>('geminiModelSelect'),
   ttsEngineIosBtn: byId<HTMLButtonElement>('ttsEngineIosBtn'),
   ttsEngineNeuralBtn: byId<HTMLButtonElement>('ttsEngineNeuralBtn'),
@@ -182,6 +196,7 @@ const el = {
   neuralVoiceGroup: byId<HTMLDivElement>('neuralVoiceGroup'),
   voiceSelect: byId<HTMLSelectElement>('voiceSelect'),
   neuralVoiceSelect: byId<HTMLSelectElement>('neuralVoiceSelect'),
+  voiceStyleSelect: byId<HTMLSelectElement>('voiceStyleSelect'),
   testVoiceBtn: byId<HTMLButtonElement>('testVoiceBtn'),
   testNeuralVoiceBtn: byId<HTMLButtonElement>('testNeuralVoiceBtn'),
   rateSlider: byId<HTMLInputElement>('rateSlider'),
@@ -235,14 +250,22 @@ function updateKeyIndicators(): void {
   el.keyAlertDot.classList.toggle('hidden', !needsKey);
 
   if (state.serverConfig.serverKeyConfigured) {
-    el.serverKeyStatus.textContent = 'Серверный ключ активен';
+    el.serverKeyStatus.textContent = state.serverConfig.isCloudflareProxy
+      ? 'Cloudflare ключ активен'
+      : 'Серверный ключ активен';
     el.serverKeyStatus.className =
       'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/25';
     el.apiKeyInput.placeholder = 'Опционально: свой ключ перекроет серверный';
   } else if (state.customApiKey.trim()) {
-    el.serverKeyStatus.textContent = 'Сохранён в браузере';
+    el.serverKeyStatus.textContent = state.serverConfig.isCloudflareProxy
+      ? 'Через Cloudflare прокси'
+      : 'Сохранён в браузере';
     el.serverKeyStatus.className =
       'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-400/25';
+  } else if (state.serverConfig.isCloudflareProxy) {
+    el.serverKeyStatus.textContent = 'Прокси ОК · нужен ключ';
+    el.serverKeyStatus.className =
+      'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/25';
   } else {
     el.serverKeyStatus.textContent = 'Нужен ключ';
     el.serverKeyStatus.className =
@@ -257,10 +280,12 @@ function savePrefs(): void {
       JSON.stringify({
         mode: state.mode,
         customApiKey: state.customApiKey,
+        proxyUrl: state.proxyUrl,
         geminiModel: state.geminiModel,
         ttsEngine: state.ttsEngine,
         iosVoiceName: state.iosVoiceName,
         neuralVoice: state.neuralVoice,
+        voiceStyle: state.voiceStyle,
         rate: state.rate,
         intervalMs: state.intervalMs,
         interrupt: state.interrupt,
@@ -276,35 +301,64 @@ function savePrefs(): void {
 function loadPrefs(): void {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return;
-    const p = JSON.parse(raw) as Partial<AppState>;
-    if (p.mode === 'en_ru' || p.mode === 'ru_only') state.mode = p.mode;
-    if (typeof p.customApiKey === 'string') state.customApiKey = p.customApiKey;
-    if (
-      p.geminiModel === 'gemini-2.5-flash-lite' ||
-      p.geminiModel === 'gemini-2.5-flash' ||
-      p.geminiModel === 'gemini-3.1-flash-lite' ||
-      p.geminiModel === 'gemini-3.5-flash-lite'
-    ) {
-      state.geminiModel = p.geminiModel;
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<AppState>;
+      if (p.mode === 'en_ru' || p.mode === 'ru_only') state.mode = p.mode;
+      if (typeof p.customApiKey === 'string') state.customApiKey = p.customApiKey;
+      if (typeof p.proxyUrl === 'string') {
+        state.proxyUrl = normalizeProxyUrl(p.proxyUrl) || DEFAULT_PROXY_URL;
+      }
+      if (
+        p.geminiModel === 'gemini-3.1-flash-lite' ||
+        p.geminiModel === 'gemini-2.5-flash-lite' ||
+        p.geminiModel === 'gemini-2.5-flash' ||
+        p.geminiModel === 'gemini-3.5-flash-lite'
+      ) {
+        state.geminiModel = p.geminiModel;
+      }
+      if (p.ttsEngine === 'ios' || p.ttsEngine === 'neural') state.ttsEngine = p.ttsEngine;
+      if (typeof p.iosVoiceName === 'string') state.iosVoiceName = p.iosVoiceName;
+      if (typeof p.neuralVoice === 'string' && p.neuralVoice) state.neuralVoice = p.neuralVoice;
+      if (
+        p.voiceStyle === 'dub' ||
+        p.voiceStyle === 'warm' ||
+        p.voiceStyle === 'action' ||
+        p.voiceStyle === 'calm'
+      ) {
+        state.voiceStyle = p.voiceStyle;
+      }
+      if (typeof p.rate === 'number' && p.rate >= 0.8 && p.rate <= 1.6) state.rate = p.rate;
+      if (typeof p.intervalMs === 'number' && p.intervalMs >= 400 && p.intervalMs <= 2000) {
+        state.intervalMs = p.intervalMs;
+      }
+      if (typeof p.interrupt === 'boolean') state.interrupt = p.interrupt;
+      if (typeof p.showCropPreview === 'boolean') state.showCropPreview = p.showCropPreview;
+      if (
+        p.roi &&
+        typeof p.roi.x === 'number' &&
+        typeof p.roi.y === 'number' &&
+        typeof p.roi.w === 'number' &&
+        typeof p.roi.h === 'number'
+      ) {
+        state.roi = { ...p.roi };
+      }
+      return;
     }
-    if (p.ttsEngine === 'ios' || p.ttsEngine === 'neural') state.ttsEngine = p.ttsEngine;
-    if (typeof p.iosVoiceName === 'string') state.iosVoiceName = p.iosVoiceName;
-    if (typeof p.neuralVoice === 'string' && p.neuralVoice) state.neuralVoice = p.neuralVoice;
-    if (typeof p.rate === 'number' && p.rate >= 0.8 && p.rate <= 1.8) state.rate = p.rate;
-    if (typeof p.intervalMs === 'number' && p.intervalMs >= 400 && p.intervalMs <= 2000) {
-      state.intervalMs = p.intervalMs;
-    }
-    if (typeof p.interrupt === 'boolean') state.interrupt = p.interrupt;
-    if (typeof p.showCropPreview === 'boolean') state.showCropPreview = p.showCropPreview;
+
+    // Migrate saved API key & ROI from v3 while upgrading to pleasant neural voice defaults
+    const legacyRaw = localStorage.getItem(LEGACY_PREFS_KEY);
+    if (!legacyRaw) return;
+    const legacy = JSON.parse(legacyRaw) as Partial<AppState>;
+    if (legacy.mode === 'en_ru' || legacy.mode === 'ru_only') state.mode = legacy.mode;
+    if (typeof legacy.customApiKey === 'string') state.customApiKey = legacy.customApiKey;
     if (
-      p.roi &&
-      typeof p.roi.x === 'number' &&
-      typeof p.roi.y === 'number' &&
-      typeof p.roi.w === 'number' &&
-      typeof p.roi.h === 'number'
+      legacy.roi &&
+      typeof legacy.roi.x === 'number' &&
+      typeof legacy.roi.y === 'number' &&
+      typeof legacy.roi.w === 'number' &&
+      typeof legacy.roi.h === 'number'
     ) {
-      state.roi = { ...p.roi };
+      state.roi = { ...legacy.roi };
     }
   } catch {
     // ignore corrupt prefs
@@ -328,6 +382,7 @@ function speakText(text: string): void {
     engine: state.ttsEngine,
     iosVoiceName: state.iosVoiceName,
     neuralVoice: state.neuralVoice,
+    voiceStyle: state.voiceStyle,
     rate: state.rate,
     interrupt: state.interrupt,
     muted: state.muted,
@@ -829,8 +884,10 @@ function syncTtsEngineButtons(engine: TtsEngine): void {
 
 function syncSettingsUI(): void {
   el.apiKeyInput.value = state.customApiKey;
+  el.proxyUrlInput.value = state.proxyUrl;
   el.geminiModelSelect.value = state.geminiModel;
   el.neuralVoiceSelect.value = state.neuralVoice;
+  el.voiceStyleSelect.value = state.voiceStyle;
   el.rateSlider.value = String(state.rate);
   el.rateVal.textContent = `${state.rate.toFixed(2)}×`;
   el.intervalSlider.value = String(state.intervalMs);
@@ -840,6 +897,10 @@ function syncSettingsUI(): void {
   el.cropPreviewWrap.classList.toggle('hidden', !state.showCropPreview);
   el.modelBadge.textContent = state.geminiModel;
   el.ttsBadge.textContent = state.ttsEngine === 'neural' ? 'Нейро' : 'iOS';
+  el.ttsBadge.className =
+    state.ttsEngine === 'neural'
+      ? 'px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-cyan-400/15 text-cyan-300 border border-cyan-400/30 active:scale-95 transition'
+      : 'px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-white/8 text-slate-300 border border-white/15 active:scale-95 transition';
   syncTtsEngineButtons(state.ttsEngine);
   updateKeyIndicators();
 }
@@ -956,12 +1017,26 @@ el.intervalSlider.addEventListener('input', (e) => {
   el.intervalVal.textContent = `${(e.target as HTMLInputElement).value} мс`;
 });
 
+// Quick 1-tap Neural <-> iOS toggle right in the header
+el.ttsBadge.addEventListener('click', () => {
+  state.ttsEngine = state.ttsEngine === 'neural' ? 'ios' : 'neural';
+  pendingTtsEngine = state.ttsEngine;
+  syncSettingsUI();
+  savePrefs();
+  showToast(
+    state.ttsEngine === 'neural'
+      ? `Включён живой нейроголос (${state.neuralVoice})`
+      : 'Включён быстрый голос iOS'
+  );
+});
+
 el.testVoiceBtn.addEventListener('click', () => {
   speech.unlockIosAudio();
   speech.speak('Проверка озвучки GameDub. Эй, с дороги, я опаздываю на дело!', {
     engine: 'ios',
     iosVoiceName: el.voiceSelect.value,
     neuralVoice: el.neuralVoiceSelect.value,
+    voiceStyle: el.voiceStyleSelect.value as VoiceStyleId,
     rate: parseFloat(el.rateSlider.value),
     interrupt: true,
     muted: false,
@@ -974,7 +1049,7 @@ el.testNeuralVoiceBtn.addEventListener('click', () => {
   speech.unlockIosAudio();
   const key = el.apiKeyInput.value.trim() || state.customApiKey;
   if (!key && !state.serverConfig.serverKeyConfigured) {
-    showToast('Сначала введите Gemini API Key выше');
+    showToast('Сначала добавьте Gemini API Key в Настройки или секреты Cloudflare');
     return;
   }
   showToast('Генерирую нейроголос...');
@@ -982,6 +1057,7 @@ el.testNeuralVoiceBtn.addEventListener('click', () => {
     engine: 'neural',
     iosVoiceName: el.voiceSelect.value,
     neuralVoice: el.neuralVoiceSelect.value,
+    voiceStyle: el.voiceStyleSelect.value as VoiceStyleId,
     rate: parseFloat(el.rateSlider.value),
     interrupt: true,
     muted: false,
@@ -991,17 +1067,25 @@ el.testNeuralVoiceBtn.addEventListener('click', () => {
   });
 });
 
-el.saveSettingsBtn.addEventListener('click', () => {
+el.saveSettingsBtn.addEventListener('click', async () => {
   state.customApiKey = el.apiKeyInput.value.trim();
+  const nextProxy = normalizeProxyUrl(el.proxyUrlInput.value) || DEFAULT_PROXY_URL;
+  const proxyChanged = nextProxy !== state.proxyUrl;
+  state.proxyUrl = nextProxy;
   state.geminiModel = el.geminiModelSelect.value as GeminiModelId;
   state.ttsEngine = pendingTtsEngine;
   state.iosVoiceName = el.voiceSelect.value;
   state.neuralVoice = el.neuralVoiceSelect.value;
+  state.voiceStyle = el.voiceStyleSelect.value as VoiceStyleId;
   state.rate = parseFloat(el.rateSlider.value);
   state.intervalMs = parseInt(el.intervalSlider.value, 10);
   state.interrupt = el.interruptToggle.checked;
   state.showCropPreview = el.previewToggle.checked;
   state.fallbackNotified = false;
+
+  if (proxyChanged) {
+    state.serverConfig = await detectServerConfig(state.proxyUrl);
+  }
 
   syncSettingsUI();
   savePrefs();
@@ -1047,7 +1131,7 @@ async function init(): Promise<void> {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  state.serverConfig = await detectServerConfig();
+  state.serverConfig = await detectServerConfig(state.proxyUrl);
   updateKeyIndicators();
 }
 

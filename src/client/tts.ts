@@ -1,4 +1,4 @@
-import { fetchNeuralTtsWav, type ServerConfig } from './api';
+import { ApiError, fetchNeuralTtsWav, type ServerConfig, type VoiceStyleId } from './api';
 
 export type TtsEngine = 'ios' | 'neural';
 
@@ -6,6 +6,7 @@ export interface TtsOptions {
   engine: TtsEngine;
   iosVoiceName: string;
   neuralVoice: string;
+  voiceStyle: VoiceStyleId;
   rate: number;
   interrupt: boolean;
   muted: boolean;
@@ -18,6 +19,8 @@ export interface TtsOptions {
 const SILENT_WAV_DATA_URI =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
+const MAX_TTS_CACHE = 20;
+
 export class SpeechController {
   private cachedVoices: SpeechSynthesisVoice[] = [];
   private audioEl: HTMLAudioElement | null = null;
@@ -25,6 +28,7 @@ export class SpeechController {
   private activeAbort: AbortController | null = null;
   private neuralQueue: Array<{ text: string; opts: TtsOptions }> = [];
   private neuralPlaying = false;
+  private wavCache = new Map<string, Blob>();
 
   getVoices(): SpeechSynthesisVoice[] {
     if (!('speechSynthesis' in window)) return [];
@@ -36,10 +40,17 @@ export class SpeechController {
   getRussianVoices(): SpeechSynthesisVoice[] {
     const all = this.getVoices();
     const ru = all.filter((v) => (v.lang || '').toLowerCase().startsWith('ru'));
-    // Prefer enhanced/premium voices first on iOS
+    // Prefer Siri / Premium / Enhanced voices first on iOS & macOS
     ru.sort((a, b) => {
-      const score = (v: SpeechSynthesisVoice) =>
-        (/enhanced|premium|siri|milena|katya/i.test(v.name) ? 2 : 0) + (v.localService ? 1 : 0);
+      const score = (v: SpeechSynthesisVoice) => {
+        let s = 0;
+        if (/siri/i.test(v.name)) s += 5;
+        if (/premium/i.test(v.name)) s += 4;
+        if (/enhanced|улучшен/i.test(v.name)) s += 3;
+        if (/milena|katya|yuri|милена|катя|юрий/i.test(v.name)) s += 2;
+        if (v.localService) s += 1;
+        return s;
+      };
       return score(b) - score(a);
     });
     return ru.length ? ru : all;
@@ -126,6 +137,24 @@ export class SpeechController {
     }
   }
 
+  private getCachedWav(key: string): Blob | undefined {
+    const hit = this.wavCache.get(key);
+    if (!hit) return undefined;
+    // Refresh LRU order
+    this.wavCache.delete(key);
+    this.wavCache.set(key, hit);
+    return hit;
+  }
+
+  private putCachedWav(key: string, blob: Blob): void {
+    if (this.wavCache.has(key)) this.wavCache.delete(key);
+    this.wavCache.set(key, blob);
+    if (this.wavCache.size > MAX_TTS_CACHE) {
+      const oldest = this.wavCache.keys().next().value;
+      if (oldest !== undefined) this.wavCache.delete(oldest);
+    }
+  }
+
   private speakIos(text: string, opts: TtsOptions): void {
     if (!('speechSynthesis' in window)) return;
     try {
@@ -135,7 +164,8 @@ export class SpeechController {
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = 'ru-RU';
       utter.rate = Math.min(1.8, Math.max(0.8, opts.rate));
-      utter.pitch = 1.0;
+      // Slightly warmer pitch than default 1.0 on iOS system voices
+      utter.pitch = 0.96;
 
       const voices = this.getVoices();
       let chosen: SpeechSynthesisVoice | undefined;
@@ -168,13 +198,22 @@ export class SpeechController {
     this.neuralPlaying = true;
 
     try {
-      const wavBlob = await fetchNeuralTtsWav({
-        text,
-        voice: opts.neuralVoice || 'Kore',
-        customApiKey: opts.customApiKey,
-        serverConfig: opts.serverConfig,
-        signal: controller.signal
-      });
+      const voice = opts.neuralVoice || 'Algieba';
+      const style = opts.voiceStyle || 'dub';
+      const cacheKey = `${voice}|${style}|${text}`;
+
+      let wavBlob = this.getCachedWav(cacheKey);
+      if (!wavBlob) {
+        wavBlob = await fetchNeuralTtsWav({
+          text,
+          voice,
+          style,
+          customApiKey: opts.customApiKey,
+          serverConfig: opts.serverConfig,
+          signal: controller.signal
+        });
+        this.putCachedWav(cacheKey, wavBlob);
+      }
 
       if (controller.signal.aborted || opts.muted) {
         this.neuralPlaying = false;
@@ -188,10 +227,15 @@ export class SpeechController {
 
       this.revokeBlobUrl();
       this.currentBlobUrl = URL.createObjectURL(wavBlob);
-      const audio = this.audioEl;
+      const audio = this.audioEl as HTMLAudioElement & { webkitPreservesPitch?: boolean };
       audio.src = this.currentBlobUrl;
       audio.volume = 1.0;
-      audio.playbackRate = Math.min(1.6, Math.max(0.8, opts.rate));
+      audio.preservesPitch = true;
+      audio.webkitPreservesPitch = true;
+
+      // Avoid subtle time-stretch artifacts when speed is near natural 1.0x
+      const cleanRate = Math.abs(opts.rate - 1.0) <= 0.03 ? 1.0 : Math.min(1.5, Math.max(0.8, opts.rate));
+      audio.playbackRate = cleanRate;
 
       await new Promise<void>((resolve, reject) => {
         const onEnded = () => {
@@ -222,8 +266,11 @@ export class SpeechController {
         this.neuralPlaying = false;
         return;
       }
-      // Graceful fallback to instant iOS speech if neural voice fails
-      opts.onFallbackToast?.('Нейроголос недоступен — озвучено голосом iOS');
+      if (err instanceof ApiError && err.code === 'NO_KEY') {
+        opts.onFallbackToast?.('Для живого нейроголоса добавьте ключ Gemini — пока озвучено голосом iOS');
+      } else {
+        opts.onFallbackToast?.('Нейроголос недоступен — озвучено голосом iOS');
+      }
       this.speakIos(text, opts);
     } finally {
       if (this.activeAbort === controller) {

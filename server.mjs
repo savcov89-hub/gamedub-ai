@@ -105,7 +105,8 @@ export function createAppServer() {
         }
         const result = await performGeminiTts({
           text,
-          voice: typeof body.voice === 'string' ? body.voice : 'Kore',
+          voice: typeof body.voice === 'string' ? body.voice : 'Algieba',
+          style: typeof body.style === 'string' ? body.style : 'dub',
           apiKey
         });
         if (!result.ok) {
