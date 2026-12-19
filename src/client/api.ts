@@ -80,6 +80,13 @@ export function buildOcrPrompt(mode: LanguageMode): string {
 
 export function formatGeminiHttpError(status: number, rawDetail = ''): ApiError {
   const cleanDetail = rawDetail.replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (status === 402) {
+    return new ApiError(
+      'На балансе Google AI Studio закончились prepay-кредиты (402). Пополните баланс в aistudio.google.com/projects или переключите проект на Free Tier.',
+      402,
+      'QUOTA'
+    );
+  }
   if (status === 429) {
     return new ApiError(
       'Лимит запросов Gemini исчерпан (429). Увеличьте интервал OCR или подождите минуту.',
@@ -118,50 +125,68 @@ function cleanGeminiOutput(raw: string): string {
   return trimmed;
 }
 
-async function probeConfigUrl(baseUrl: string): Promise<{ ok: boolean; serverKeyConfigured: boolean; isCloudflareProxy: boolean }> {
-  try {
-    const endpoint = baseUrl ? `${baseUrl}/api/config` : './api/config';
-    const resp = await fetch(endpoint, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      cache: 'no-store'
-    });
-    if (!resp.ok) return { ok: false, serverKeyConfigured: false, isCloudflareProxy: false };
-    const ct = resp.headers.get('content-type') || '';
-    if (!ct.includes('application/json')) {
+async function probeConfigUrl(baseUrl: string, retries = 1): Promise<{ ok: boolean; serverKeyConfigured: boolean; isCloudflareProxy: boolean }> {
+  const endpoint = baseUrl ? `${baseUrl}/api/config` : './api/config';
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store'
+      });
+      if (!resp.ok) {
+        if (resp.status === 404 || attempt === retries) {
+          return { ok: false, serverKeyConfigured: false, isCloudflareProxy: false };
+        }
+        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+        continue;
+      }
+      const ct = resp.headers.get('content-type') || '';
+      if (!ct.includes('application/json')) {
+        return { ok: false, serverKeyConfigured: false, isCloudflareProxy: false };
+      }
+      const data = (await resp.json()) as { serverKeyConfigured?: boolean; proxy?: string };
+      return {
+        ok: true,
+        serverKeyConfigured: Boolean(data.serverKeyConfigured),
+        isCloudflareProxy: data.proxy === 'cloudflare-workers' || Boolean(baseUrl)
+      };
+    } catch {
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        continue;
+      }
       return { ok: false, serverKeyConfigured: false, isCloudflareProxy: false };
     }
-    const data = (await resp.json()) as { serverKeyConfigured?: boolean; proxy?: string };
-    return {
-      ok: true,
-      serverKeyConfigured: Boolean(data.serverKeyConfigured),
-      isCloudflareProxy: data.proxy === 'cloudflare-workers' || Boolean(baseUrl)
-    };
-  } catch {
-    return { ok: false, serverKeyConfigured: false, isCloudflareProxy: false };
   }
+  return { ok: false, serverKeyConfigured: false, isCloudflareProxy: false };
 }
 
 /**
  * Checks whether a local/same-origin backend or Cloudflare Worker proxy is available.
- * On static GitHub Pages this automatically connects to the free Cloudflare Worker proxy.
+ * On static GitHub Pages this goes straight to the free Cloudflare Worker proxy with automatic retries.
  */
 export async function detectServerConfig(proxyUrl = DEFAULT_PROXY_URL): Promise<ServerConfig> {
-  // 1. Same-origin backend (local npm start / Vercel)
-  const local = await probeConfigUrl('');
-  if (local.ok) {
-    return {
-      backendAvailable: true,
-      serverKeyConfigured: local.serverKeyConfigured,
-      apiBaseUrl: '',
-      isCloudflareProxy: false
-    };
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isStaticGitHubPages = host.endsWith('.github.io');
+
+  // 1. Same-origin backend (local npm start / Vercel) — skip on github.io where /api/config is always 404
+  if (!isStaticGitHubPages) {
+    const local = await probeConfigUrl('', 0);
+    if (local.ok) {
+      return {
+        backendAvailable: true,
+        serverKeyConfigured: local.serverKeyConfigured,
+        apiBaseUrl: '',
+        isCloudflareProxy: false
+      };
+    }
   }
 
-  // 2. Cloudflare Worker proxy (free tier for GitHub Pages)
+  // 2. Cloudflare Worker proxy (free tier for GitHub Pages) with retry for mobile wake-up
   const normalized = normalizeProxyUrl(proxyUrl);
   if (normalized) {
-    const remote = await probeConfigUrl(normalized);
+    const remote = await probeConfigUrl(normalized, 2);
     if (remote.ok) {
       return {
         backendAvailable: true,

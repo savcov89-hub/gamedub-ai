@@ -216,6 +216,25 @@ const speech = new SpeechController();
 const demoTv = new DemoTvRenderer(el.demoCanvas, el.viewportContainer);
 let activeOcrAbort: AbortController | null = null;
 let toastTimer: number | null = null;
+let serverConfigPromise: Promise<ServerConfig> | null = null;
+
+async function ensureServerConfig(forceRefresh = false): Promise<ServerConfig> {
+  if (!forceRefresh && state.serverConfig.backendAvailable && state.serverConfig.serverKeyConfigured) {
+    return state.serverConfig;
+  }
+  if (!serverConfigPromise || forceRefresh) {
+    serverConfigPromise = detectServerConfig(state.proxyUrl)
+      .then((cfg) => {
+        state.serverConfig = cfg;
+        updateKeyIndicators();
+        return cfg;
+      })
+      .finally(() => {
+        serverConfigPromise = null;
+      });
+  }
+  return serverConfigPromise;
+}
 
 function showToast(msg: string): void {
   el.toast.textContent = msg;
@@ -686,6 +705,10 @@ async function processFrame(force: boolean): Promise<void> {
   state.lastFrameSig = captured.signature;
 
   if (!hasUsableApiKey()) {
+    await ensureServerConfig(false);
+  }
+
+  if (!hasUsableApiKey()) {
     // Allow instant Demo-TV preview even before key is entered, while reminding user to add key for live TV
     if (state.source === 'demo') {
       const demoLine = demoTv.getCurrentLine();
@@ -698,17 +721,21 @@ async function processFrame(force: boolean): Promise<void> {
         speakText(text);
       }
       showErrorBanner(
-        'Работает офлайн Демо-ТВ. Для живой камеры и Gemini Vision добавьте API-ключ в Настройках.',
+        state.proxyUrl
+          ? 'Не удалось связаться с прокси Cloudflare (если вы без VPN — проверьте сеть или введите свой ключ в Настройках).'
+          : 'Работает офлайн Демо-ТВ. Для живой камеры и Gemini Vision добавьте API-ключ в Настройках.',
         true
       );
       return;
     }
 
     showErrorBanner(
-      'Укажите Gemini API Key в Настройках, чтобы распознавать субтитры с камеры.',
+      state.proxyUrl
+        ? 'Нет связи с прокси Cloudflare. Проверьте интернет/VPN или укажите Gemini API Key в Настройках.'
+        : 'Укажите Gemini API Key в Настройках, чтобы распознавать субтитры с камеры.',
       true
     );
-    setStatus('Нужен Gemini API Key', 'bg-amber-400', false);
+    setStatus('Нет связи с прокси', 'bg-amber-400', false);
     if (state.running) stopLoop();
     return;
   }
@@ -909,6 +936,9 @@ function openSettings(focusKey = false): void {
   populateVoices();
   syncSettingsUI();
   el.settingsModal.classList.remove('hidden');
+  if (!state.serverConfig.serverKeyConfigured) {
+    void ensureServerConfig(true);
+  }
   if (focusKey) {
     window.setTimeout(() => el.apiKeyInput.focus(), 80);
   }
@@ -1131,8 +1161,7 @@ async function init(): Promise<void> {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  state.serverConfig = await detectServerConfig(state.proxyUrl);
-  updateKeyIndicators();
+  await ensureServerConfig(true);
 }
 
 void init();
