@@ -759,9 +759,9 @@ async function processFrame(force: boolean): Promise<void> {
   }
 
   // Quota saver: skip Gemini call if frame didn't change,
-  // EXCEPT periodically re-check every 3.5s when waiting for subtitles (e.g. camera auto-focus settled)
-  const shouldRetryEmpty = lastOcrWasEmpty && Date.now() - lastOcrAttemptAt >= 3500;
-  if (!force && !shouldRetryEmpty && !hasFrameChanged(state.lastFrameSig, captured.signature)) {
+  // EXCEPT periodically re-check every 1.8s so short subtitle swaps on static scenes are never missed
+  const shouldRefresh = Date.now() - lastOcrAttemptAt >= (lastOcrWasEmpty ? 2000 : 1800);
+  if (!force && !shouldRefresh && !hasFrameChanged(state.lastFrameSig, captured.signature)) {
     return;
   }
   state.lastFrameSig = captured.signature;
@@ -849,12 +849,13 @@ async function processFrame(force: boolean): Promise<void> {
 
     lastOcrWasEmpty = false;
 
-    // Fuzzy deduplication against last 2 spoken phrases (prevents burning TTS RPM on slight re-translations)
+    // Fuzzy deduplication: strict enough not to drop short new lines ("Иди сюда" vs "Иди туда")
+    const dupThreshold = res.text.length < 18 ? 0.9 : 0.84;
     const recentSpoken = state.history.slice(0, 2).map((h) => h.text);
     const isDup =
       !force &&
-      (isDuplicateSubtitle(res.text, state.lastSpokenText, 0.72) ||
-        recentSpoken.some((prev) => isDuplicateSubtitle(res.text, prev, 0.76)));
+      (isDuplicateSubtitle(res.text, state.lastSpokenText, dupThreshold) ||
+        recentSpoken.some((prev) => isDuplicateSubtitle(res.text, prev, Math.min(0.92, dupThreshold + 0.04))));
     if (isDup) {
       if (state.running) setStatus('Слушаю экран...', 'bg-emerald-400', true);
       return;

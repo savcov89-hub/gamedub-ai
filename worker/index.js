@@ -90,11 +90,11 @@ function jsonResponse(request, status, data, extraHeaders = {}) {
 }
 
 async function checkAccessAndRateLimit(request, env, routeName) {
-  const hasCustomKey = Boolean((request.headers.get('x-gemini-api-key') || '').trim());
+  const usingServerKey = Boolean((env.GEMINI_API_KEY || '').trim());
   const origin = request.headers.get('Origin') || '';
 
   // Protect the server-side GEMINI_API_KEY so only the GameDub AI web app can call it
-  if (!hasCustomKey && !isAllowedOrigin(origin)) {
+  if (usingServerKey && !isAllowedOrigin(origin)) {
     console.warn(JSON.stringify({ event: 'origin_blocked', route: routeName, origin: origin || '(none)' }));
     return jsonResponse(request, 403, {
       code: 'FORBIDDEN_ORIGIN',
@@ -140,9 +140,11 @@ async function checkAccessAndRateLimit(request, env, routeName) {
 }
 
 function resolveApiKey(request, env) {
-  const headerKey = (request.headers.get('x-gemini-api-key') || '').trim();
-  if (headerKey) return headerKey;
-  return (env.GEMINI_API_KEY || '').trim();
+  // Always prefer the paid server secret when configured so a stale free-tier key
+  // left in browser localStorage cannot silently override the server's high-quota key.
+  const serverKey = (env.GEMINI_API_KEY || '').trim();
+  if (serverKey) return serverKey;
+  return (request.headers.get('x-gemini-api-key') || '').trim();
 }
 
 function buildOcrPrompt(mode) {

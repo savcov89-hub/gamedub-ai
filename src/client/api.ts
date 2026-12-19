@@ -284,7 +284,7 @@ export async function runOcrRequest(params: {
   // Route 1: Cloudflare Worker proxy or local/serverless POST /api/ocr
   if (serverConfig.backendAvailable) {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (customApiKey.trim()) {
+    if (!serverConfig.serverKeyConfigured && customApiKey.trim()) {
       headers['x-gemini-api-key'] = customApiKey.trim();
     }
 
@@ -444,7 +444,9 @@ export async function openNeuralTtsStream(params: {
 }): Promise<{ reader: ReadableStreamDefaultReader<Uint8Array>; sampleRate: number }> {
   const { text, voice, style = 'dub', customApiKey, serverConfig, signal } = params;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (customApiKey.trim()) headers['x-gemini-api-key'] = customApiKey.trim();
+  if (!serverConfig.serverKeyConfigured && customApiKey.trim()) {
+    headers['x-gemini-api-key'] = customApiKey.trim();
+  }
 
   const resp = await fetch(apiEndpoint(serverConfig, '/api/tts-stream'), {
     method: 'POST',
@@ -485,7 +487,9 @@ export async function fetchNeuralTtsWav(params: {
 
   if (serverConfig.backendAvailable) {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (customApiKey.trim()) headers['x-gemini-api-key'] = customApiKey.trim();
+    if (!serverConfig.serverKeyConfigured && customApiKey.trim()) {
+      headers['x-gemini-api-key'] = customApiKey.trim();
+    }
 
     const resp = await fetch(apiEndpoint(serverConfig, '/api/tts'), {
       method: 'POST',

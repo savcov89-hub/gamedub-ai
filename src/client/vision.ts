@@ -154,9 +154,9 @@ export function hasFrameChanged(prev: Uint8Array | null, next: Uint8Array): bool
   for (let i = 0; i < prev.length; i++) {
     const d = Math.abs(prev[i] - next[i]);
     totalDiff += d;
-    if (d >= 15) changedCells++;
+    if (d >= 10) changedCells++;
   }
 
   const avgDiff = totalDiff / prev.length;
-  return avgDiff > 4.5 || changedCells >= 7;
+  return avgDiff > 3.0 || changedCells >= 3;
 }
