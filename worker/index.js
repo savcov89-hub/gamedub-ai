@@ -208,9 +208,10 @@ async function callVisionOnce({ imageBase64, mimeType, mode, model, apiKey, disa
 
 async function performGeminiOcr({ imageBase64, mimeType = 'image/jpeg', mode = 'en_ru', model = 'gemini-3.1-flash-lite', apiKey }) {
   const safeModel = ALLOWED_MODELS.includes(model) ? model : 'gemini-3.1-flash-lite';
-  let first = await callVisionOnce({ imageBase64, mimeType, mode, model: safeModel, apiKey, disableThinking: true });
+  const supportsBudgetZero = safeModel.startsWith('gemini-2.5-') || safeModel.startsWith('gemini-3.1-');
+  let first = await callVisionOnce({ imageBase64, mimeType, mode, model: safeModel, apiKey, disableThinking: supportsBudgetZero });
 
-  if (!first.ok && first.status === 400 && /thinking/i.test(first.error || '')) {
+  if (!first.ok && first.status === 400 && supportsBudgetZero) {
     first = await callVisionOnce({ imageBase64, mimeType, mode, model: safeModel, apiKey, disableThinking: false });
   }
 
@@ -226,8 +227,9 @@ async function performGeminiOcr({ imageBase64, mimeType = 'image/jpeg', mode = '
 
   const fallback = MODEL_FALLBACKS[safeModel];
   if (fallback && (first.status === 404 || first.status === 429 || first.status >= 500)) {
-    let second = await callVisionOnce({ imageBase64, mimeType, mode, model: fallback, apiKey, disableThinking: true });
-    if (!second.ok && second.status === 400 && /thinking/i.test(second.error || '')) {
+    const fbBudgetZero = fallback.startsWith('gemini-2.5-') || fallback.startsWith('gemini-3.1-');
+    let second = await callVisionOnce({ imageBase64, mimeType, mode, model: fallback, apiKey, disableThinking: fbBudgetZero });
+    if (!second.ok && second.status === 400 && fbBudgetZero) {
       second = await callVisionOnce({ imageBase64, mimeType, mode, model: fallback, apiKey, disableThinking: false });
     }
     if (second.ok) {
