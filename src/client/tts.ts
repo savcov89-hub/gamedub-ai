@@ -13,22 +13,23 @@ export interface TtsOptions {
   customApiKey: string;
   serverConfig: ServerConfig;
   onFallbackToast?: (msg: string) => void;
+  onPlaybackChange?: (playing: boolean) => void;
 }
-
-// Tiny valid 1-sample silent WAV data URI for unlocking HTMLAudioElement on iOS Safari
-const SILENT_WAV_DATA_URI =
-  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 const MAX_TTS_CACHE = 20;
 
+type WindowWithWebkitAudio = Window & {
+  webkitAudioContext?: typeof AudioContext;
+};
+
 export class SpeechController {
   private cachedVoices: SpeechSynthesisVoice[] = [];
-  private audioEl: HTMLAudioElement | null = null;
-  private currentBlobUrl: string | null = null;
+  private audioCtx: AudioContext | null = null;
+  private activeSource: AudioBufferSourceNode | null = null;
   private activeAbort: AbortController | null = null;
   private neuralQueue: Array<{ text: string; opts: TtsOptions }> = [];
   private neuralPlaying = false;
-  private wavCache = new Map<string, Blob>();
+  private wavCache = new Map<string, ArrayBuffer>();
 
   getVoices(): SpeechSynthesisVoice[] {
     if (!('speechSynthesis' in window)) return [];
@@ -56,11 +57,43 @@ export class SpeechController {
     return ru.length ? ru : all;
   }
 
+  private getOrCreateAudioContext(): AudioContext | null {
+    if (this.audioCtx && this.audioCtx.state !== 'closed') {
+      return this.audioCtx;
+    }
+    const Ctx = window.AudioContext || (window as WindowWithWebkitAudio).webkitAudioContext;
+    if (!Ctx) return null;
+    try {
+      this.audioCtx = new Ctx();
+      return this.audioCtx;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Must be called synchronously inside a user tap/click handler on iOS Safari.
-   * Unlocks both window.speechSynthesis and a reusable HTMLAudioElement for neural TTS.
+   * Uses Web Audio API (AudioContext) instead of <audio> so iOS Safari NEVER pauses
+   * the live getUserMedia <video> camera stream during TTS playback.
    */
   unlockIosAudio(): void {
+    try {
+      const ctx = this.getOrCreateAudioContext();
+      if (ctx) {
+        if (ctx.state === 'suspended') {
+          void ctx.resume();
+        }
+        // Play a 1-sample silent buffer inside the gesture to unlock iOS Web Audio
+        const silentBuf = ctx.createBuffer(1, 1, 22050);
+        const src = ctx.createBufferSource();
+        src.buffer = silentBuf;
+        src.connect(ctx.destination);
+        src.start(0);
+      }
+    } catch {
+      // ignore Web Audio unlock errors
+    }
+
     if ('speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -73,31 +106,18 @@ export class SpeechController {
         // ignore iOS restrictions
       }
     }
+  }
 
-    try {
-      if (!this.audioEl) {
-        this.audioEl = new Audio();
-        this.audioEl.preload = 'auto';
-        this.audioEl.setAttribute('playsinline', 'true');
+  private stopActiveWebAudio(): void {
+    if (this.activeSource) {
+      try {
+        this.activeSource.onended = null;
+        this.activeSource.stop();
+        this.activeSource.disconnect();
+      } catch {
+        // already stopped
       }
-      this.audioEl.src = SILENT_WAV_DATA_URI;
-      this.audioEl.volume = 0.01;
-      const playPromise = this.audioEl.play();
-      if (playPromise) {
-        playPromise
-          .then(() => {
-            if (this.audioEl) {
-              this.audioEl.pause();
-              this.audioEl.currentTime = 0;
-              this.audioEl.volume = 1.0;
-            }
-          })
-          .catch(() => {
-            if (this.audioEl) this.audioEl.volume = 1.0;
-          });
-      }
-    } catch {
-      // ignore
+      this.activeSource = null;
     }
   }
 
@@ -114,16 +134,8 @@ export class SpeechController {
       this.activeAbort.abort();
       this.activeAbort = null;
     }
-    if (this.audioEl) {
-      try {
-        this.audioEl.pause();
-        this.audioEl.currentTime = 0;
-      } catch {
-        // ignore
-      }
-    }
+    this.stopActiveWebAudio();
     this.neuralPlaying = false;
-    this.revokeBlobUrl();
   }
 
   speak(text: string, opts: TtsOptions): void {
@@ -137,18 +149,17 @@ export class SpeechController {
     }
   }
 
-  private getCachedWav(key: string): Blob | undefined {
+  private getCachedWav(key: string): ArrayBuffer | undefined {
     const hit = this.wavCache.get(key);
     if (!hit) return undefined;
-    // Refresh LRU order
     this.wavCache.delete(key);
     this.wavCache.set(key, hit);
     return hit;
   }
 
-  private putCachedWav(key: string, blob: Blob): void {
+  private putCachedWav(key: string, buf: ArrayBuffer): void {
     if (this.wavCache.has(key)) this.wavCache.delete(key);
-    this.wavCache.set(key, blob);
+    this.wavCache.set(key, buf);
     if (this.wavCache.size > MAX_TTS_CACHE) {
       const oldest = this.wavCache.keys().next().value;
       if (oldest !== undefined) this.wavCache.delete(oldest);
@@ -164,7 +175,6 @@ export class SpeechController {
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = 'ru-RU';
       utter.rate = Math.min(1.8, Math.max(0.8, opts.rate));
-      // Slightly warmer pitch than default 1.0 on iOS system voices
       utter.pitch = 0.96;
 
       const voices = this.getVoices();
@@ -178,10 +188,75 @@ export class SpeechController {
       if (chosen) {
         utter.voice = chosen;
       }
+      utter.onstart = () => opts.onPlaybackChange?.(true);
+      utter.onend = () => opts.onPlaybackChange?.(false);
+      utter.onerror = () => opts.onPlaybackChange?.(false);
       window.speechSynthesis.speak(utter);
     } catch {
       // ignore speech synthesis errors
     }
+  }
+
+  private async playWavWithWebAudio(
+    wavBytes: ArrayBuffer,
+    rate: number,
+    signal: AbortSignal,
+    onPlaybackChange?: (playing: boolean) => void
+  ): Promise<void> {
+    const ctx = this.getOrCreateAudioContext();
+    if (!ctx) {
+      throw new Error('AudioContext unavailable');
+    }
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    if (signal.aborted) return;
+
+    // decodeAudioData detaches the passed ArrayBuffer, so pass a fresh copy
+    const decoded = await ctx.decodeAudioData(wavBytes.slice(0));
+    if (signal.aborted) return;
+
+    this.stopActiveWebAudio();
+
+    const source = ctx.createBufferSource();
+    source.buffer = decoded;
+    const cleanRate = Math.abs(rate - 1.0) <= 0.03 ? 1.0 : Math.min(1.5, Math.max(0.8, rate));
+    source.playbackRate.value = cleanRate;
+    source.connect(ctx.destination);
+    this.activeSource = source;
+
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        if (this.activeSource === source) {
+          this.activeSource = null;
+        }
+        try {
+          source.disconnect();
+        } catch {
+          // ignore
+        }
+        onPlaybackChange?.(false);
+        resolve();
+      };
+
+      const onAbort = () => {
+        try {
+          source.stop();
+        } catch {
+          // ignore
+        }
+        finish();
+      };
+
+      signal.addEventListener('abort', onAbort, { once: true });
+      source.onended = () => {
+        signal.removeEventListener('abort', onAbort);
+        finish();
+      };
+
+      onPlaybackChange?.(true);
+      source.start(0);
+    });
   }
 
   private async speakNeural(text: string, opts: TtsOptions): Promise<void> {
@@ -202,9 +277,9 @@ export class SpeechController {
       const style = opts.voiceStyle || 'dub';
       const cacheKey = `${voice}|${style}|${text}`;
 
-      let wavBlob = this.getCachedWav(cacheKey);
-      if (!wavBlob) {
-        wavBlob = await fetchNeuralTtsWav({
+      let wavBytes = this.getCachedWav(cacheKey);
+      if (!wavBytes) {
+        const wavBlob = await fetchNeuralTtsWav({
           text,
           voice,
           style,
@@ -212,7 +287,8 @@ export class SpeechController {
           serverConfig: opts.serverConfig,
           signal: controller.signal
         });
-        this.putCachedWav(cacheKey, wavBlob);
+        wavBytes = await wavBlob.arrayBuffer();
+        this.putCachedWav(cacheKey, wavBytes);
       }
 
       if (controller.signal.aborted || opts.muted) {
@@ -220,47 +296,7 @@ export class SpeechController {
         return;
       }
 
-      if (!this.audioEl) {
-        this.audioEl = new Audio();
-        this.audioEl.setAttribute('playsinline', 'true');
-      }
-
-      this.revokeBlobUrl();
-      this.currentBlobUrl = URL.createObjectURL(wavBlob);
-      const audio = this.audioEl as HTMLAudioElement & { webkitPreservesPitch?: boolean };
-      audio.src = this.currentBlobUrl;
-      audio.volume = 1.0;
-      audio.preservesPitch = true;
-      audio.webkitPreservesPitch = true;
-
-      // Avoid subtle time-stretch artifacts when speed is near natural 1.0x
-      const cleanRate = Math.abs(opts.rate - 1.0) <= 0.03 ? 1.0 : Math.min(1.5, Math.max(0.8, opts.rate));
-      audio.playbackRate = cleanRate;
-
-      await new Promise<void>((resolve, reject) => {
-        const onEnded = () => {
-          cleanup();
-          resolve();
-        };
-        const onError = () => {
-          cleanup();
-          reject(new Error('Audio playback failed'));
-        };
-        const cleanup = () => {
-          audio.removeEventListener('ended', onEnded);
-          audio.removeEventListener('error', onError);
-        };
-        audio.addEventListener('ended', onEnded);
-        audio.addEventListener('error', onError);
-
-        const p = audio.play();
-        if (p) {
-          p.catch((e) => {
-            cleanup();
-            reject(e);
-          });
-        }
-      });
+      await this.playWavWithWebAudio(wavBytes, opts.rate, controller.signal, opts.onPlaybackChange);
     } catch (err) {
       if (controller.signal.aborted) {
         this.neuralPlaying = false;
@@ -281,13 +317,6 @@ export class SpeechController {
       if (next && !next.opts.muted) {
         void this.speakNeural(next.text, next.opts);
       }
-    }
-  }
-
-  private revokeBlobUrl(): void {
-    if (this.currentBlobUrl) {
-      URL.revokeObjectURL(this.currentBlobUrl);
-      this.currentBlobUrl = null;
     }
   }
 }

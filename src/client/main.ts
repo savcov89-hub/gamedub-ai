@@ -407,7 +407,11 @@ function speakText(text: string): void {
     muted: state.muted,
     customApiKey: state.customApiKey,
     serverConfig: state.serverConfig,
-    onFallbackToast: (msg) => showToast(msg)
+    onFallbackToast: (msg) => showToast(msg),
+    onPlaybackChange: () => {
+      // Guard against iOS Safari pausing <video> when audio focus changes
+      void ensureCameraPlaying();
+    }
   });
 }
 
@@ -437,8 +441,47 @@ async function releaseWakeLock(): Promise<void> {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && state.running) {
-    void requestWakeLock();
+  if (document.visibilityState === 'visible') {
+    if (state.running) void requestWakeLock();
+    if (state.source === 'camera') void ensureCameraPlaying();
+  }
+});
+
+let cameraResumeInFlight = false;
+
+async function ensureCameraPlaying(): Promise<void> {
+  if (state.source !== 'camera' || cameraResumeInFlight) return;
+  const stream = state.cameraStream;
+  if (!stream) return;
+
+  const track = stream.getVideoTracks()[0];
+  if (!track || track.readyState === 'ended') {
+    cameraResumeInFlight = true;
+    try {
+      await startCamera();
+    } finally {
+      cameraResumeInFlight = false;
+    }
+    return;
+  }
+
+  if (el.cameraVideo.paused || el.cameraVideo.readyState < 2) {
+    el.cameraVideo.muted = true;
+    el.cameraVideo.defaultMuted = true;
+    el.cameraVideo.playsInline = true;
+    try {
+      await el.cameraVideo.play();
+    } catch {
+      // ignore transient iOS play interruption
+    }
+  }
+}
+
+el.cameraVideo.addEventListener('pause', () => {
+  if (state.source === 'camera' && state.cameraStream) {
+    window.setTimeout(() => {
+      void ensureCameraPlaying();
+    }, 60);
   }
 });
 
@@ -521,6 +564,11 @@ async function startCamera(): Promise<void> {
       }
     });
     state.cameraStream = stream;
+    el.cameraVideo.muted = true;
+    el.cameraVideo.defaultMuted = true;
+    el.cameraVideo.playsInline = true;
+    el.cameraVideo.setAttribute('playsinline', 'true');
+    el.cameraVideo.setAttribute('webkit-playsinline', 'true');
     el.cameraVideo.srcObject = stream;
     await el.cameraVideo.play();
     applyZoom(state.zoom);
@@ -683,6 +731,10 @@ function renderHistory(): void {
 async function processFrame(force: boolean): Promise<void> {
   if (state.busy) return;
 
+  if (state.source === 'camera') {
+    await ensureCameraPlaying();
+  }
+
   const captured = captureRoiCanvas({
     sourceElement: state.source === 'camera' ? el.cameraVideo : el.demoCanvas,
     isVideo: state.source === 'camera',
@@ -742,6 +794,9 @@ async function processFrame(force: boolean): Promise<void> {
 
   state.busy = true;
   activeOcrAbort = new AbortController();
+  const ocrTimeoutId = window.setTimeout(() => {
+    activeOcrAbort?.abort();
+  }, 15000);
   setStatus('Читаю субтитры...', 'bg-cyan-400', true);
 
   try {
@@ -810,6 +865,7 @@ async function processFrame(force: boolean): Promise<void> {
       stopLoop();
     }
   } finally {
+    window.clearTimeout(ocrTimeoutId);
     state.busy = false;
     activeOcrAbort = null;
   }
