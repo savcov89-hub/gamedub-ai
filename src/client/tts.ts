@@ -81,7 +81,7 @@ export class SpeechController {
     try {
       const ctx = this.getOrCreateAudioContext();
       if (ctx) {
-        if (ctx.state === 'suspended') {
+        if (ctx.state !== 'running') {
           void ctx.resume();
         }
         // Play a 1-sample silent buffer inside the gesture to unlock iOS Web Audio
@@ -208,7 +208,7 @@ export class SpeechController {
     if (!ctx) {
       throw new Error('AudioContext unavailable');
     }
-    if (ctx.state === 'suspended') {
+    if (ctx.state !== 'running') {
       await ctx.resume();
     }
     if (signal.aborted) return;
@@ -283,14 +283,35 @@ export class SpeechController {
 
       let wavBytes = this.getCachedWav(cacheKey);
       if (!wavBytes) {
-        const wavBlob = await fetchNeuralTtsWav({
-          text,
-          voice,
-          style,
-          customApiKey: opts.customApiKey,
-          serverConfig: opts.serverConfig,
-          signal: controller.signal
-        });
+        let wavBlob: Blob;
+        try {
+          wavBlob = await fetchNeuralTtsWav({
+            text,
+            voice,
+            style,
+            customApiKey: opts.customApiKey,
+            serverConfig: opts.serverConfig,
+            signal: controller.signal
+          });
+        } catch (firstErr) {
+          // One brief automatic retry on transient 429 / 5xx before falling back
+          if (
+            controller.signal.aborted ||
+            (firstErr instanceof ApiError && (firstErr.code === 'NO_KEY' || firstErr.code === 'AUTH'))
+          ) {
+            throw firstErr;
+          }
+          await new Promise((r) => setTimeout(r, 700));
+          if (controller.signal.aborted) return;
+          wavBlob = await fetchNeuralTtsWav({
+            text,
+            voice,
+            style,
+            customApiKey: opts.customApiKey,
+            serverConfig: opts.serverConfig,
+            signal: controller.signal
+          });
+        }
         wavBytes = await wavBlob.arrayBuffer();
         this.putCachedWav(cacheKey, wavBytes);
       }
@@ -308,8 +329,10 @@ export class SpeechController {
       }
       if (err instanceof ApiError && err.code === 'NO_KEY') {
         opts.onFallbackToast?.('Для живого нейроголоса добавьте ключ Gemini — пока озвучено голосом iOS');
+      } else if (err instanceof ApiError && err.status === 429) {
+        opts.onFallbackToast?.('Лимит нейроголоса в минуту (429) — временно голос iOS');
       } else {
-        opts.onFallbackToast?.('Нейроголос недоступен — озвучено голосом iOS');
+        opts.onFallbackToast?.('Нейроголос временно недоступен — голос iOS');
       }
       this.speakIos(text, opts);
     } finally {

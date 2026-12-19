@@ -40,7 +40,8 @@ const VOICE_STYLE_PROMPTS = {
 const TTS_MODELS = [
   'gemini-3.8-flash-lite-tts',
   'gemini-3.8-flash-tts',
-  'gemini-3.1-flash-tts-preview'
+  'gemini-3.1-flash-tts-preview',
+  'gemini-2.5-flash-preview-tts'
 ];
 
 const STATIC_ALLOWED_ORIGINS = new Set([
@@ -389,8 +390,8 @@ async function performGeminiTts({ text, voice = 'Algieba', style = 'dub', apiKey
     lastStatus = res.status;
     lastError = res.error || lastError;
 
-    // Stop immediately on auth or quota errors instead of hammering fallback models
-    if (res.status === 401 || res.status === 403 || res.status === 429) {
+    // Only stop early on auth errors; on 429/5xx/404 fall through to the next TTS model's separate quota bucket
+    if (res.status === 401 || res.status === 403) {
       break;
     }
   }
@@ -535,6 +536,7 @@ export default {
             ok: result.ok,
             status: result.status,
             model: result.model,
+            error: result.ok ? undefined : result.error,
             latencyMs: Date.now() - t0
           })
         );

@@ -457,7 +457,12 @@ export async function fetchNeuralTtsWav(params: {
     throw new ApiError('Для нейроголоса нужен Gemini API Key.', 401, 'NO_KEY');
   }
 
-  const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview'];
+  const ttsModels = [
+    'gemini-3.8-flash-lite-tts',
+    'gemini-3.8-flash-tts',
+    'gemini-3.1-flash-tts-preview',
+    'gemini-2.5-flash-preview-tts'
+  ];
   const stylePrompt = VOICE_STYLE_PROMPTS[style] || VOICE_STYLE_PROMPTS.dub;
   let lastStatus = 500;
 
@@ -519,7 +524,7 @@ export async function fetchNeuralTtsWav(params: {
       return new Blob([bytes.buffer as ArrayBuffer], { type: mime || 'audio/wav' });
     }
 
-    if (lastStatus === 401 || lastStatus === 403 || lastStatus === 429) break;
+    if (lastStatus === 401 || lastStatus === 403) break;
   }
 
   throw formatGeminiHttpError(lastStatus, 'Не удалось синтезировать нейроголос');

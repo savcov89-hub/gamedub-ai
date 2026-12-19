@@ -843,8 +843,13 @@ async function processFrame(force: boolean): Promise<void> {
 
     lastOcrWasEmpty = false;
 
-    // Fuzzy deduplication (Dice + Levenshtein >= 80%)
-    if (!force && isDuplicateSubtitle(res.text, state.lastSpokenText, 0.8)) {
+    // Fuzzy deduplication against last 2 spoken phrases (prevents burning TTS RPM on slight re-translations)
+    const recentSpoken = state.history.slice(0, 2).map((h) => h.text);
+    const isDup =
+      !force &&
+      (isDuplicateSubtitle(res.text, state.lastSpokenText, 0.72) ||
+        recentSpoken.some((prev) => isDuplicateSubtitle(res.text, prev, 0.76)));
+    if (isDup) {
       if (state.running) setStatus('Слушаю экран...', 'bg-emerald-400', true);
       return;
     }

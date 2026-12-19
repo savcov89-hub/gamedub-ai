@@ -236,7 +236,12 @@ async function callTtsOnce({ model, text, voice, stylePrompt, useMetadata, apiKe
 export async function performGeminiTts({ text, voice = 'Algieba', style = 'dub', apiKey }) {
   const safeVoice = ALLOWED_VOICES.includes(voice) ? voice : 'Algieba';
   const stylePrompt = VOICE_STYLE_PROMPTS[style] || VOICE_STYLE_PROMPTS.dub;
-  const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview'];
+  const ttsModels = [
+    'gemini-3.8-flash-lite-tts',
+    'gemini-3.8-flash-tts',
+    'gemini-3.1-flash-tts-preview',
+    'gemini-2.5-flash-preview-tts'
+  ];
   let lastStatus = 500;
   let lastError = 'TTS unavailable';
 
@@ -265,7 +270,7 @@ export async function performGeminiTts({ text, voice = 'Algieba', style = 'dub',
     if (res.ok) return res;
     lastStatus = res.status;
     lastError = res.error || lastError;
-    if (res.status === 401 || res.status === 403 || res.status === 429) break;
+    if (res.status === 401 || res.status === 403) break;
   }
 
   return { ok: false, status: lastStatus, error: lastError };
