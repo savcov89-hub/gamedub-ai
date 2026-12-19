@@ -219,6 +219,7 @@ let toastTimer: number | null = null;
 let serverConfigPromise: Promise<ServerConfig> | null = null;
 let lastOcrAttemptAt = 0;
 let lastOcrWasEmpty = true;
+let rateLimitPauseUntil = 0;
 
 async function ensureServerConfig(forceRefresh = false): Promise<ServerConfig> {
   if (!forceRefresh && state.serverConfig.backendAvailable && state.serverConfig.serverKeyConfigured) {
@@ -752,9 +753,13 @@ async function processFrame(force: boolean): Promise<void> {
 
   el.cropMetaText.textContent = `Кадр (${captured.width}×${captured.height}):`;
 
+  if (!force && Date.now() < rateLimitPauseUntil) {
+    return;
+  }
+
   // Quota saver: skip Gemini call if frame didn't change,
-  // EXCEPT periodically re-check every 2.5s when waiting for subtitles (e.g. camera auto-focus settled)
-  const shouldRetryEmpty = lastOcrWasEmpty && Date.now() - lastOcrAttemptAt >= 2500;
+  // EXCEPT periodically re-check every 3.5s when waiting for subtitles (e.g. camera auto-focus settled)
+  const shouldRetryEmpty = lastOcrWasEmpty && Date.now() - lastOcrAttemptAt >= 3500;
   if (!force && !shouldRetryEmpty && !hasFrameChanged(state.lastFrameSig, captured.signature)) {
     return;
   }
@@ -875,6 +880,9 @@ async function processFrame(force: boolean): Promise<void> {
       'bg-rose-400',
       false
     );
+    if (isApiErr && err.code === 'QUOTA') {
+      rateLimitPauseUntil = Date.now() + 4000;
+    }
     if (needsKeyAction && state.running) {
       stopLoop();
     }

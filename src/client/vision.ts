@@ -13,8 +13,8 @@ export interface CapturedFrame {
   toJpegBase64: () => string;
 }
 
-const MAX_CROP_WIDTH = 800;
-const JPEG_QUALITY = 0.85;
+const MAX_CROP_WIDTH = 560;
+const JPEG_QUALITY = 0.72;
 const GRID_W = 24;
 const GRID_H = 10;
 
@@ -154,9 +154,9 @@ export function hasFrameChanged(prev: Uint8Array | null, next: Uint8Array): bool
   for (let i = 0; i < prev.length; i++) {
     const d = Math.abs(prev[i] - next[i]);
     totalDiff += d;
-    if (d >= 12) changedCells++;
+    if (d >= 15) changedCells++;
   }
 
   const avgDiff = totalDiff / prev.length;
-  return avgDiff > 3.0 || changedCells >= 4;
+  return avgDiff > 4.5 || changedCells >= 7;
 }

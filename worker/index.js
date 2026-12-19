@@ -10,6 +10,7 @@ const ALLOWED_MODELS = [
 const MODEL_FALLBACKS = {
   'gemini-2.5-flash-lite': 'gemini-3.1-flash-lite',
   'gemini-2.5-flash': 'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite': 'gemini-3.5-flash-lite',
   'gemini-3.5-flash-lite': 'gemini-3.1-flash-lite'
 };
 
@@ -72,8 +73,8 @@ function corsHeaders(request) {
   return headers;
 }
 
-const RATE_LIMIT_PER_MIN = 30;
-const GLOBAL_RATE_LIMIT_PER_MIN = 60;
+const RATE_LIMIT_PER_MIN = 150;
+const GLOBAL_RATE_LIMIT_PER_MIN = 200;
 
 function jsonResponse(request, status, data, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
@@ -145,22 +146,9 @@ function resolveApiKey(request, env) {
 
 function buildOcrPrompt(mode) {
   if (mode === 'ru_only') {
-    return (
-      'Read all readable Russian text or subtitles inside this cropped camera image. ' +
-      'Transcribe the text cleanly in Russian without translating or adding commentary. ' +
-      'Ignore isolated single controller button icons (like X, O, L2). ' +
-      'Return ONLY the spoken/readable Russian text with no quotes and no markdown. ' +
-      'Return literally EMPTY only if there are no readable words at all.'
-    );
+    return 'Read all visible Russian subtitles/text in this image cleanly. Ignore button icons. Output ONLY the Russian text, or EMPTY if none.';
   }
-  return (
-    'Read all readable subtitles or text inside this cropped camera image. ' +
-    'If the text is in English or another foreign language, translate it into natural, lively spoken Russian (preserve tone and slang). ' +
-    'If the text is already in Russian, transcribe it cleanly as Russian. ' +
-    'Ignore isolated single controller button icons (like X, O, L2). ' +
-    'Return ONLY the Russian text with no quotes, no markdown, and no explanations. ' +
-    'Return literally EMPTY only if there are no readable words at all.'
-  );
+  return 'Read all visible subtitles/text in this image. Translate English/foreign text into natural lively spoken Russian; keep Russian as Russian. Ignore button icons. Output ONLY the Russian text, or EMPTY if none.';
 }
 
 function cleanGeminiText(raw) {
@@ -173,8 +161,15 @@ function cleanGeminiText(raw) {
   return trimmed;
 }
 
-async function callVisionOnce({ imageBase64, mimeType, mode, model, apiKey }) {
+async function callVisionOnce({ imageBase64, mimeType, mode, model, apiKey, disableThinking = true }) {
   const url = `${GEMINI_BASE}/${encodeURIComponent(model)}:generateContent`;
+  const generationConfig = {
+    temperature: 0.1,
+    maxOutputTokens: 120
+  };
+  if (disableThinking) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
   const resp = await fetch(url, {
     method: 'POST',
     headers: {
@@ -190,10 +185,7 @@ async function callVisionOnce({ imageBase64, mimeType, mode, model, apiKey }) {
           ]
         }
       ],
-      generationConfig: {
-        temperature: 0.1,
-        maxOutputTokens: 160
-      }
+      generationConfig
     })
   });
 
@@ -215,7 +207,11 @@ async function callVisionOnce({ imageBase64, mimeType, mode, model, apiKey }) {
 
 async function performGeminiOcr({ imageBase64, mimeType = 'image/jpeg', mode = 'en_ru', model = 'gemini-3.1-flash-lite', apiKey }) {
   const safeModel = ALLOWED_MODELS.includes(model) ? model : 'gemini-3.1-flash-lite';
-  const first = await callVisionOnce({ imageBase64, mimeType, mode, model: safeModel, apiKey });
+  let first = await callVisionOnce({ imageBase64, mimeType, mode, model: safeModel, apiKey, disableThinking: true });
+
+  if (!first.ok && first.status === 400 && /thinking/i.test(first.error || '')) {
+    first = await callVisionOnce({ imageBase64, mimeType, mode, model: safeModel, apiKey, disableThinking: false });
+  }
 
   if (first.ok) {
     return {
@@ -228,8 +224,11 @@ async function performGeminiOcr({ imageBase64, mimeType = 'image/jpeg', mode = '
   }
 
   const fallback = MODEL_FALLBACKS[safeModel];
-  if (first.status === 404 && fallback && /no longer available|not found/i.test(first.error || '')) {
-    const second = await callVisionOnce({ imageBase64, mimeType, mode, model: fallback, apiKey });
+  if (fallback && (first.status === 404 || first.status === 429 || first.status >= 500)) {
+    let second = await callVisionOnce({ imageBase64, mimeType, mode, model: fallback, apiKey, disableThinking: true });
+    if (!second.ok && second.status === 400 && /thinking/i.test(second.error || '')) {
+      second = await callVisionOnce({ imageBase64, mimeType, mode, model: fallback, apiKey, disableThinking: false });
+    }
     if (second.ok) {
       return {
         ok: true,
