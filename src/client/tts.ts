@@ -1,4 +1,5 @@
 import { ApiError, fetchNeuralTtsWav, type ServerConfig, type VoiceStyleId } from './api';
+import { timeStretchAudioBuffer } from './timeStretch';
 
 export type TtsEngine = 'ios' | 'neural';
 
@@ -216,12 +217,15 @@ export class SpeechController {
     const decoded = await ctx.decodeAudioData(wavBytes.slice(0));
     if (signal.aborted) return;
 
+    // Stretch duration without changing voice pitch (AudioBufferSourceNode.playbackRate shifts pitch!)
+    const stretched = timeStretchAudioBuffer(ctx, decoded, rate);
+    if (signal.aborted) return;
+
     this.stopActiveWebAudio();
 
     const source = ctx.createBufferSource();
-    source.buffer = decoded;
-    const cleanRate = Math.abs(rate - 1.0) <= 0.03 ? 1.0 : Math.min(1.5, Math.max(0.8, rate));
-    source.playbackRate.value = cleanRate;
+    source.buffer = stretched;
+    source.playbackRate.value = 1.0;
     source.connect(ctx.destination);
     this.activeSource = source;
 
