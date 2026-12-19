@@ -1,5 +1,11 @@
-import { ApiError, fetchNeuralTtsWav, type ServerConfig, type VoiceStyleId } from './api';
-import { timeStretchAudioBuffer } from './timeStretch';
+import {
+  ApiError,
+  fetchNeuralTtsWav,
+  openNeuralTtsStream,
+  type ServerConfig,
+  type VoiceStyleId
+} from './api';
+import { timeStretchAudioBuffer, wsolaTimeStretchChannel } from './timeStretch';
 
 export type TtsEngine = 'ios' | 'neural';
 
@@ -17,20 +23,72 @@ export interface TtsOptions {
   onPlaybackChange?: (playing: boolean) => void;
 }
 
+interface CachedAudioEntry {
+  samples: Float32Array;
+  sampleRate: number;
+}
+
 const MAX_TTS_CACHE = 20;
 
 type WindowWithWebkitAudio = Window & {
   webkitAudioContext?: typeof AudioContext;
 };
 
+function pcm16LeBytesToFloat32(bytes: Uint8Array): Float32Array {
+  const sampleCount = bytes.byteLength >> 1;
+  const out = new Float32Array(sampleCount);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, sampleCount * 2);
+  for (let i = 0; i < sampleCount; i++) {
+    out[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return out;
+}
+
+function applyEdgeFade(samples: Float32Array, fadeIn: boolean, fadeOut: boolean, sampleRate: number): void {
+  const fadeLen = Math.min(Math.floor(sampleRate * 0.005), Math.floor(samples.length / 4));
+  if (fadeLen <= 0) return;
+  if (fadeIn) {
+    for (let i = 0; i < fadeLen; i++) {
+      samples[i] *= i / fadeLen;
+    }
+  }
+  if (fadeOut) {
+    for (let i = 0; i < fadeLen; i++) {
+      samples[samples.length - 1 - i] *= i / fadeLen;
+    }
+  }
+}
+
+function concatUint8(chunks: Uint8Array[], totalBytes: number): Uint8Array {
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return merged;
+}
+
+function concatFloat32(chunks: Float32Array[]): Float32Array {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const merged = new Float32Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.length;
+  }
+  return merged;
+}
+
 export class SpeechController {
   private cachedVoices: SpeechSynthesisVoice[] = [];
   private audioCtx: AudioContext | null = null;
-  private activeSource: AudioBufferSourceNode | null = null;
+  private activeSources = new Set<AudioBufferSourceNode>();
   private activeAbort: AbortController | null = null;
   private neuralQueue: Array<{ text: string; opts: TtsOptions }> = [];
   private neuralPlaying = false;
-  private wavCache = new Map<string, ArrayBuffer>();
+  private pcmCache = new Map<string, CachedAudioEntry>();
 
   getVoices(): SpeechSynthesisVoice[] {
     if (!('speechSynthesis' in window)) return [];
@@ -110,16 +168,16 @@ export class SpeechController {
   }
 
   private stopActiveWebAudio(): void {
-    if (this.activeSource) {
+    for (const src of this.activeSources) {
       try {
-        this.activeSource.onended = null;
-        this.activeSource.stop();
-        this.activeSource.disconnect();
+        src.onended = null;
+        src.stop();
+        src.disconnect();
       } catch {
         // already stopped
       }
-      this.activeSource = null;
     }
+    this.activeSources.clear();
   }
 
   stopAll(): void {
@@ -150,20 +208,20 @@ export class SpeechController {
     }
   }
 
-  private getCachedWav(key: string): ArrayBuffer | undefined {
-    const hit = this.wavCache.get(key);
+  private getCachedAudio(key: string): CachedAudioEntry | undefined {
+    const hit = this.pcmCache.get(key);
     if (!hit) return undefined;
-    this.wavCache.delete(key);
-    this.wavCache.set(key, hit);
+    this.pcmCache.delete(key);
+    this.pcmCache.set(key, hit);
     return hit;
   }
 
-  private putCachedWav(key: string, buf: ArrayBuffer): void {
-    if (this.wavCache.has(key)) this.wavCache.delete(key);
-    this.wavCache.set(key, buf);
-    if (this.wavCache.size > MAX_TTS_CACHE) {
-      const oldest = this.wavCache.keys().next().value;
-      if (oldest !== undefined) this.wavCache.delete(oldest);
+  private putCachedAudio(key: string, entry: CachedAudioEntry): void {
+    if (this.pcmCache.has(key)) this.pcmCache.delete(key);
+    this.pcmCache.set(key, entry);
+    if (this.pcmCache.size > MAX_TTS_CACHE) {
+      const oldest = this.pcmCache.keys().next().value;
+      if (oldest !== undefined) this.pcmCache.delete(oldest);
     }
   }
 
@@ -198,42 +256,43 @@ export class SpeechController {
     }
   }
 
-  private async playWavWithWebAudio(
-    wavBytes: ArrayBuffer,
+  private async ensureRunningAudioContext(): Promise<AudioContext> {
+    const ctx = this.getOrCreateAudioContext();
+    if (!ctx) throw new Error('AudioContext unavailable');
+    if (ctx.state !== 'running') {
+      await ctx.resume();
+    }
+    return ctx;
+  }
+
+  private async playCachedFloat32(
+    entry: CachedAudioEntry,
     rate: number,
     signal: AbortSignal,
     onPlaybackChange?: (playing: boolean) => void
   ): Promise<void> {
-    const ctx = this.getOrCreateAudioContext();
-    if (!ctx) {
-      throw new Error('AudioContext unavailable');
-    }
-    if (ctx.state !== 'running') {
-      await ctx.resume();
-    }
+    const ctx = await this.ensureRunningAudioContext();
     if (signal.aborted) return;
 
-    // decodeAudioData detaches the passed ArrayBuffer, so pass a fresh copy
-    const decoded = await ctx.decodeAudioData(wavBytes.slice(0));
+    const processed =
+      Math.abs(rate - 1.0) <= 0.02
+        ? entry.samples
+        : wsolaTimeStretchChannel(entry.samples, entry.sampleRate, rate);
     if (signal.aborted) return;
 
-    // Stretch duration without changing voice pitch (AudioBufferSourceNode.playbackRate shifts pitch!)
-    const stretched = timeStretchAudioBuffer(ctx, decoded, rate);
-    if (signal.aborted) return;
+    const audioBuf = ctx.createBuffer(1, processed.length, entry.sampleRate);
+    audioBuf.copyToChannel(processed as Float32Array<ArrayBuffer>, 0);
 
     this.stopActiveWebAudio();
-
     const source = ctx.createBufferSource();
-    source.buffer = stretched;
+    source.buffer = audioBuf;
     source.playbackRate.value = 1.0;
     source.connect(ctx.destination);
-    this.activeSource = source;
+    this.activeSources.add(source);
 
     await new Promise<void>((resolve) => {
       const finish = () => {
-        if (this.activeSource === source) {
-          this.activeSource = null;
-        }
+        this.activeSources.delete(source);
         try {
           source.disconnect();
         } catch {
@@ -242,7 +301,6 @@ export class SpeechController {
         onPlaybackChange?.(false);
         resolve();
       };
-
       const onAbort = () => {
         try {
           source.stop();
@@ -251,16 +309,234 @@ export class SpeechController {
         }
         finish();
       };
-
       signal.addEventListener('abort', onAbort, { once: true });
       source.onended = () => {
         signal.removeEventListener('abort', onAbort);
         finish();
       };
-
       onPlaybackChange?.(true);
       source.start(0);
     });
+  }
+
+  /**
+   * Streams raw PCM16 chunks directly from /api/tts-stream into Web Audio API
+   * so the first syllable starts playing in ~1.2s instead of waiting 8-12s for the full file.
+   */
+  private async playStreamingPcm(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    sampleRate: number,
+    rate: number,
+    signal: AbortSignal,
+    onPlaybackChange?: (playing: boolean) => void
+  ): Promise<Float32Array | null> {
+    const ctx = await this.ensureRunningAudioContext();
+    if (signal.aborted) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+
+    this.stopActiveWebAudio();
+
+    const needsStretch = Math.abs(rate - 1.0) > 0.02;
+    // 100ms chunks at 1.0x for ultra-low TTFA; 360ms chunks when time-stretching for smooth WSOLA pitch preservation
+    const minFlushBytes = needsStretch ? Math.round(sampleRate * 2 * 0.36) : Math.round(sampleRate * 2 * 0.1);
+
+    let pendingChunks: Uint8Array[] = [];
+    let pendingBytes = 0;
+    let leftoverByte: number | null = null;
+    const allRawFloatChunks: Float32Array[] = [];
+
+    let nextPlayTime = 0;
+    let firstScheduled = false;
+    let lastSource: AudioBufferSourceNode | null = null;
+
+    const scheduleChunk = (rawBytes: Uint8Array, isFinal: boolean) => {
+      if (rawBytes.byteLength < 2 || signal.aborted) return;
+      const rawFloat = pcm16LeBytesToFloat32(rawBytes);
+      allRawFloatChunks.push(rawFloat);
+
+      const playFloat = needsStretch
+        ? wsolaTimeStretchChannel(rawFloat, sampleRate, rate)
+        : rawFloat;
+
+      // Soft 5ms fade on first/last chunk (and WSOLA seams) eliminates any click
+      applyEdgeFade(playFloat, !firstScheduled || needsStretch, isFinal || needsStretch, sampleRate);
+
+      const audioBuf = ctx.createBuffer(1, playFloat.length, sampleRate);
+      audioBuf.copyToChannel(playFloat as Float32Array<ArrayBuffer>, 0);
+
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuf;
+      src.playbackRate.value = 1.0;
+      src.connect(ctx.destination);
+      this.activeSources.add(src);
+      src.onended = () => {
+        this.activeSources.delete(src);
+        try {
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+
+      const now = ctx.currentTime;
+      const startAt = nextPlayTime > now + 0.004 ? nextPlayTime : now + 0.02;
+      if (!firstScheduled) {
+        firstScheduled = true;
+        onPlaybackChange?.(true);
+      }
+      src.start(startAt);
+      nextPlayTime = startAt + audioBuf.duration;
+      lastSource = src;
+    };
+
+    const flushPending = (isFinal: boolean) => {
+      if (pendingBytes < 2) return;
+      const merged = concatUint8(pendingChunks, pendingBytes);
+      pendingChunks = [];
+      pendingBytes = 0;
+
+      // Keep 2-byte Int16 sample alignment across arbitrary network chunk boundaries
+      if (merged.byteLength % 2 === 1) {
+        leftoverByte = merged[merged.byteLength - 1];
+        scheduleChunk(merged.subarray(0, merged.byteLength - 1), isFinal);
+      } else {
+        scheduleChunk(merged, isFinal);
+      }
+    };
+
+    const onAbort = () => {
+      this.stopActiveWebAudio();
+      void reader.cancel().catch(() => {});
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      while (!signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        let chunk = value;
+        if (leftoverByte !== null) {
+          const combined = new Uint8Array(1 + value.byteLength);
+          combined[0] = leftoverByte;
+          combined.set(value, 1);
+          leftoverByte = null;
+          chunk = combined;
+        }
+
+        pendingChunks.push(chunk);
+        pendingBytes += chunk.byteLength;
+
+        if (pendingBytes >= minFlushBytes) {
+          flushPending(false);
+        }
+      }
+
+      if (!signal.aborted) {
+        flushPending(true);
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore
+      }
+    }
+
+    if (signal.aborted) {
+      signal.removeEventListener('abort', onAbort);
+      onPlaybackChange?.(false);
+      return null;
+    }
+
+    if (!firstScheduled) {
+      signal.removeEventListener('abort', onAbort);
+      throw new Error('Empty TTS audio stream');
+    }
+
+    // Wait for the final scheduled chunk to finish playing (or abort)
+    const remainingSec = Math.max(0, nextPlayTime - ctx.currentTime);
+    const finalNode = lastSource as AudioBufferSourceNode | null;
+    if (finalNode && remainingSec > 0.01) {
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(finish, Math.ceil((remainingSec + 0.15) * 1000));
+        function finish() {
+          window.clearTimeout(timer);
+          signal.removeEventListener('abort', onWaitAbort);
+          resolve();
+        }
+        function onWaitAbort() {
+          finish();
+        }
+        signal.addEventListener('abort', onWaitAbort, { once: true });
+        const prevEnd = finalNode.onended;
+        finalNode.onended = (ev) => {
+          if (typeof prevEnd === 'function') prevEnd.call(finalNode, ev);
+          finish();
+        };
+      });
+    }
+
+    signal.removeEventListener('abort', onAbort);
+    onPlaybackChange?.(false);
+    return concatFloat32(allRawFloatChunks);
+  }
+
+  private async playWavFallback(
+    wavBytes: ArrayBuffer,
+    rate: number,
+    signal: AbortSignal,
+    onPlaybackChange?: (playing: boolean) => void
+  ): Promise<CachedAudioEntry | null> {
+    const ctx = await this.ensureRunningAudioContext();
+    if (signal.aborted) return null;
+
+    const decoded = await ctx.decodeAudioData(wavBytes.slice(0));
+    if (signal.aborted) return null;
+
+    const rawCopy = new Float32Array(decoded.getChannelData(0));
+    const stretched = timeStretchAudioBuffer(ctx, decoded, rate);
+    if (signal.aborted) return null;
+
+    this.stopActiveWebAudio();
+    const source = ctx.createBufferSource();
+    source.buffer = stretched;
+    source.playbackRate.value = 1.0;
+    source.connect(ctx.destination);
+    this.activeSources.add(source);
+
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        this.activeSources.delete(source);
+        try {
+          source.disconnect();
+        } catch {
+          // ignore
+        }
+        onPlaybackChange?.(false);
+        resolve();
+      };
+      const onAbort = () => {
+        try {
+          source.stop();
+        } catch {
+          // ignore
+        }
+        finish();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      source.onended = () => {
+        signal.removeEventListener('abort', onAbort);
+        finish();
+      };
+      onPlaybackChange?.(true);
+      source.start(0);
+    });
+
+    return { samples: rawCopy, sampleRate: decoded.sampleRate };
   }
 
   private async speakNeural(text: string, opts: TtsOptions): Promise<void> {
@@ -281,47 +557,57 @@ export class SpeechController {
       const style = opts.voiceStyle || 'dub';
       const cacheKey = `${voice}|${style}|${text}`;
 
-      let wavBytes = this.getCachedWav(cacheKey);
-      if (!wavBytes) {
-        let wavBlob: Blob;
-        try {
-          wavBlob = await fetchNeuralTtsWav({
-            text,
-            voice,
-            style,
-            customApiKey: opts.customApiKey,
-            serverConfig: opts.serverConfig,
-            signal: controller.signal
-          });
-        } catch (firstErr) {
-          // One brief automatic retry on transient 429 / 5xx before falling back
-          if (
-            controller.signal.aborted ||
-            (firstErr instanceof ApiError && (firstErr.code === 'NO_KEY' || firstErr.code === 'AUTH'))
-          ) {
-            throw firstErr;
-          }
-          await new Promise((r) => setTimeout(r, 700));
-          if (controller.signal.aborted) return;
-          wavBlob = await fetchNeuralTtsWav({
-            text,
-            voice,
-            style,
-            customApiKey: opts.customApiKey,
-            serverConfig: opts.serverConfig,
-            signal: controller.signal
-          });
-        }
-        wavBytes = await wavBlob.arrayBuffer();
-        this.putCachedWav(cacheKey, wavBytes);
-      }
-
-      if (controller.signal.aborted || opts.muted) {
-        this.neuralPlaying = false;
+      // 1. Instant 0ms replay from cache
+      const cached = this.getCachedAudio(cacheKey);
+      if (cached) {
+        await this.playCachedFloat32(cached, opts.rate, controller.signal, opts.onPlaybackChange);
         return;
       }
 
-      await this.playWavWithWebAudio(wavBytes, opts.rate, controller.signal, opts.onPlaybackChange);
+      // 2. Real-time PCM streaming via Cloudflare Worker (/api/tts-stream)
+      if (opts.serverConfig.backendAvailable && opts.serverConfig.streamingTtsAvailable) {
+        const { reader, sampleRate } = await openNeuralTtsStream({
+          text,
+          voice,
+          style,
+          customApiKey: opts.customApiKey,
+          serverConfig: opts.serverConfig,
+          signal: controller.signal
+        });
+        const fullSamples = await this.playStreamingPcm(
+          reader,
+          sampleRate,
+          opts.rate,
+          controller.signal,
+          opts.onPlaybackChange
+        );
+        if (fullSamples && fullSamples.length > 0 && !controller.signal.aborted) {
+          this.putCachedAudio(cacheKey, { samples: fullSamples, sampleRate });
+        }
+        return;
+      }
+
+      // 3. Fallback: non-streaming WAV (local Node server or direct mode)
+      const wavBlob = await fetchNeuralTtsWav({
+        text,
+        voice,
+        style,
+        customApiKey: opts.customApiKey,
+        serverConfig: opts.serverConfig,
+        signal: controller.signal
+      });
+      if (controller.signal.aborted || opts.muted) return;
+
+      const wavBytes = await wavBlob.arrayBuffer();
+      const entry = await this.playWavFallback(
+        wavBytes,
+        opts.rate,
+        controller.signal,
+        opts.onPlaybackChange
+      );
+      if (entry && !controller.signal.aborted) {
+        this.putCachedAudio(cacheKey, entry);
+      }
     } catch (err) {
       if (controller.signal.aborted) {
         this.neuralPlaying = false;

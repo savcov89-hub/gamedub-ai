@@ -64,6 +64,7 @@ function corsHeaders(request) {
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, x-gemini-api-key',
+    'Access-Control-Expose-Headers': 'X-Audio-Format, X-Sample-Rate, X-TTS-Model',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin'
   };
@@ -398,6 +399,131 @@ async function performGeminiTts({ text, voice = 'Algieba', style = 'dub', apiKey
   return { ok: false, status: lastStatus, error: lastError };
 }
 
+async function openGeminiTtsStream({ text, voice = 'Algieba', style = 'dub', apiKey }) {
+  const safeVoice = ALLOWED_VOICES.includes(voice) ? voice : 'Algieba';
+  const stylePrompt = VOICE_STYLE_PROMPTS[style] || VOICE_STYLE_PROMPTS.dub;
+  let lastStatus = 500;
+  let lastError = 'TTS stream unavailable';
+
+  for (const model of TTS_MODELS) {
+    const supportsMetadata = model.startsWith('gemini-3.8-');
+    const attempts = supportsMetadata ? [true, false] : [false];
+
+    for (const useMeta of attempts) {
+      const url = `${GEMINI_BASE}/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+      const part = useMeta && stylePrompt
+        ? { text, speechMetadata: { style: stylePrompt } }
+        : { text };
+
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [part] }],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: safeVoice }
+              }
+            }
+          }
+        })
+      });
+
+      if (!resp.ok || !resp.body) {
+        lastStatus = resp.status || 502;
+        try {
+          const j = await resp.json();
+          lastError = j?.error?.message || lastError;
+        } catch {
+          // ignore
+        }
+        if (resp.status === 400 && useMeta) continue;
+        break;
+      }
+
+      const upstreamReader = resp.body.getReader();
+      let firstChunkSeen = false;
+
+      const pcmStream = new ReadableStream({
+        async start(controller) {
+          const decoder = new TextDecoder('utf-8');
+          let lineBuf = '';
+          try {
+            while (true) {
+              const { value, done } = await upstreamReader.read();
+              if (done) break;
+              lineBuf += decoder.decode(value, { stream: true });
+
+              let nlIdx;
+              while ((nlIdx = lineBuf.indexOf('\n')) !== -1) {
+                const line = lineBuf.slice(0, nlIdx).trim();
+                lineBuf = lineBuf.slice(nlIdx + 1);
+                if (!line.startsWith('data:')) continue;
+                const jsonStr = line.slice(5).trim();
+                if (!jsonStr || jsonStr === '[DONE]') continue;
+
+                try {
+                  const parsed = JSON.parse(jsonStr);
+                  const parts = parsed?.candidates?.[0]?.content?.parts || [];
+                  for (const p of parts) {
+                    const b64 = p?.inlineData?.data;
+                    if (!b64) continue;
+                    let bytes = base64ToUint8Array(b64);
+                    // Strip RIFF/WAV header if upstream ever sends container header on first chunk
+                    if (
+                      !firstChunkSeen &&
+                      bytes.length > 44 &&
+                      bytes[0] === 0x52 &&
+                      bytes[1] === 0x49 &&
+                      bytes[2] === 0x46 &&
+                      bytes[3] === 0x46
+                    ) {
+                      bytes = bytes.subarray(44);
+                    }
+                    firstChunkSeen = true;
+                    if (bytes.byteLength > 0) {
+                      controller.enqueue(bytes);
+                    }
+                  }
+                } catch {
+                  // ignore partial or non-JSON SSE comments
+                }
+              }
+            }
+            controller.close();
+          } catch (err) {
+            controller.error(err);
+          } finally {
+            try {
+              upstreamReader.releaseLock();
+            } catch {
+              // ignore
+            }
+          }
+        },
+        cancel() {
+          try {
+            void upstreamReader.cancel();
+          } catch {
+            // ignore
+          }
+        }
+      });
+
+      return { ok: true, status: 200, stream: pcmStream, model, sampleRate: 24000 };
+    }
+
+    if (lastStatus === 401 || lastStatus === 403) break;
+  }
+
+  return { ok: false, status: lastStatus, error: lastError };
+}
+
 async function readJsonLimited(request, maxBytes) {
   const contentLength = Number(request.headers.get('content-length') || 0);
   if (contentLength > maxBytes) {
@@ -436,6 +562,7 @@ export default {
         models: ALLOWED_MODELS,
         defaultModel: 'gemini-3.1-flash-lite',
         neuralTtsAvailable: true,
+        streamingTtsAvailable: true,
         defaultVoice: 'Algieba',
         proxy: 'cloudflare-workers',
         rateLimit: {
@@ -500,6 +627,68 @@ export default {
         return jsonResponse(request, status, {
           error: status === 413 ? 'Кадр слишком большой' : 'Некорректный запрос OCR'
         });
+      }
+    }
+
+    if (url.pathname === '/api/tts-stream' && request.method === 'POST') {
+      const blocked = await checkAccessAndRateLimit(request, env, 'tts_stream');
+      if (blocked) return blocked;
+
+      const apiKey = resolveApiKey(request, env);
+      if (!apiKey) {
+        return jsonResponse(request, 401, {
+          code: 'NO_KEY',
+          error: 'GEMINI_API_KEY не настроен на сервере.'
+        });
+      }
+
+      try {
+        const body = await readJsonLimited(request, 8_192);
+        const text = typeof body.text === 'string' ? body.text.trim().slice(0, 400) : '';
+        if (!text) {
+          return jsonResponse(request, 400, { error: 'Пустой текст для озвучки' });
+        }
+
+        const result = await openGeminiTtsStream({
+          text,
+          voice: typeof body.voice === 'string' ? body.voice.trim() : 'Algieba',
+          style: typeof body.style === 'string' ? body.style.trim() : 'dub',
+          apiKey
+        });
+
+        console.log(
+          JSON.stringify({
+            event: 'tts_stream',
+            ok: result.ok,
+            status: result.status,
+            model: result.model,
+            error: result.ok ? undefined : result.error,
+            openMs: Date.now() - t0
+          })
+        );
+
+        if (!result.ok) {
+          return jsonResponse(request, result.status || 502, {
+            error: result.error || 'TTS stream failed'
+          });
+        }
+
+        return new Response(result.stream, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Cache-Control': 'no-store',
+            'X-Audio-Format': 'pcm_s16le',
+            'X-Sample-Rate': String(result.sampleRate || 24000),
+            'X-TTS-Model': result.model || '',
+            ...corsHeaders(request)
+          }
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'TTS stream proxy error';
+        const status = msg === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
+        console.error(JSON.stringify({ event: 'tts_stream_error', status, error: msg }));
+        return jsonResponse(request, status, { error: 'Ошибка потоковой озвучки' });
       }
     }
 

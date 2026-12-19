@@ -13,6 +13,7 @@ export const DEFAULT_PROXY_URL = 'https://gamedub-ai-api.savcov89.workers.dev';
 export interface ServerConfig {
   backendAvailable: boolean;
   serverKeyConfigured: boolean;
+  streamingTtsAvailable: boolean;
   apiBaseUrl: string;
   isCloudflareProxy: boolean;
 }
@@ -125,7 +126,10 @@ function cleanGeminiOutput(raw: string): string {
   return trimmed;
 }
 
-async function probeConfigUrl(baseUrl: string, retries = 1): Promise<{ ok: boolean; serverKeyConfigured: boolean; isCloudflareProxy: boolean }> {
+async function probeConfigUrl(
+  baseUrl: string,
+  retries = 1
+): Promise<{ ok: boolean; serverKeyConfigured: boolean; streamingTtsAvailable: boolean; isCloudflareProxy: boolean }> {
   const endpoint = baseUrl ? `${baseUrl}/api/config` : './api/config';
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
@@ -136,19 +140,24 @@ async function probeConfigUrl(baseUrl: string, retries = 1): Promise<{ ok: boole
       });
       if (!resp.ok) {
         if (resp.status === 404 || attempt === retries) {
-          return { ok: false, serverKeyConfigured: false, isCloudflareProxy: false };
+          return { ok: false, serverKeyConfigured: false, streamingTtsAvailable: false, isCloudflareProxy: false };
         }
         await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
         continue;
       }
       const ct = resp.headers.get('content-type') || '';
       if (!ct.includes('application/json')) {
-        return { ok: false, serverKeyConfigured: false, isCloudflareProxy: false };
+        return { ok: false, serverKeyConfigured: false, streamingTtsAvailable: false, isCloudflareProxy: false };
       }
-      const data = (await resp.json()) as { serverKeyConfigured?: boolean; proxy?: string };
+      const data = (await resp.json()) as {
+        serverKeyConfigured?: boolean;
+        streamingTtsAvailable?: boolean;
+        proxy?: string;
+      };
       return {
         ok: true,
         serverKeyConfigured: Boolean(data.serverKeyConfigured),
+        streamingTtsAvailable: Boolean(data.streamingTtsAvailable),
         isCloudflareProxy: data.proxy === 'cloudflare-workers' || Boolean(baseUrl)
       };
     } catch {
@@ -156,10 +165,10 @@ async function probeConfigUrl(baseUrl: string, retries = 1): Promise<{ ok: boole
         await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
         continue;
       }
-      return { ok: false, serverKeyConfigured: false, isCloudflareProxy: false };
+      return { ok: false, serverKeyConfigured: false, streamingTtsAvailable: false, isCloudflareProxy: false };
     }
   }
-  return { ok: false, serverKeyConfigured: false, isCloudflareProxy: false };
+  return { ok: false, serverKeyConfigured: false, streamingTtsAvailable: false, isCloudflareProxy: false };
 }
 
 /**
@@ -177,6 +186,7 @@ export async function detectServerConfig(proxyUrl = DEFAULT_PROXY_URL): Promise<
       return {
         backendAvailable: true,
         serverKeyConfigured: local.serverKeyConfigured,
+        streamingTtsAvailable: local.streamingTtsAvailable,
         apiBaseUrl: '',
         isCloudflareProxy: false
       };
@@ -191,6 +201,7 @@ export async function detectServerConfig(proxyUrl = DEFAULT_PROXY_URL): Promise<
       return {
         backendAvailable: true,
         serverKeyConfigured: remote.serverKeyConfigured,
+        streamingTtsAvailable: remote.streamingTtsAvailable,
         apiBaseUrl: normalized,
         isCloudflareProxy: true
       };
@@ -200,6 +211,7 @@ export async function detectServerConfig(proxyUrl = DEFAULT_PROXY_URL): Promise<
   return {
     backendAvailable: false,
     serverKeyConfigured: false,
+    streamingTtsAvailable: false,
     apiBaseUrl: '',
     isCloudflareProxy: false
   };
@@ -417,6 +429,45 @@ function base64ToUint8Array(b64: string): Uint8Array {
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
+}
+
+/**
+ * Opens a low-latency streaming raw PCM16 (24kHz mono) TTS response from /api/tts-stream.
+ */
+export async function openNeuralTtsStream(params: {
+  text: string;
+  voice: string;
+  style?: VoiceStyleId;
+  customApiKey: string;
+  serverConfig: ServerConfig;
+  signal?: AbortSignal;
+}): Promise<{ reader: ReadableStreamDefaultReader<Uint8Array>; sampleRate: number }> {
+  const { text, voice, style = 'dub', customApiKey, serverConfig, signal } = params;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (customApiKey.trim()) headers['x-gemini-api-key'] = customApiKey.trim();
+
+  const resp = await fetch(apiEndpoint(serverConfig, '/api/tts-stream'), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ text, voice, style }),
+    signal
+  });
+
+  if (!resp.ok) {
+    const payload = (await resp.json().catch(() => ({}))) as { code?: string; error?: string };
+    if (payload.code === 'NO_KEY') {
+      throw new ApiError(payload.error || 'Для нейроголоса нужен Gemini API Key.', 401, 'NO_KEY');
+    }
+    throw formatGeminiHttpError(resp.status, payload.error || 'Ошибка потокового нейроголоса');
+  }
+
+  if (!resp.body) {
+    throw new ApiError('Потоковое аудио не поддерживается браузером', 0, 'OTHER');
+  }
+
+  const rateHeader = parseInt(resp.headers.get('X-Sample-Rate') || '24000', 10);
+  const sampleRate = Number.isFinite(rateHeader) && rateHeader >= 8000 ? rateHeader : 24000;
+  return { reader: resp.body.getReader(), sampleRate };
 }
 
 /**

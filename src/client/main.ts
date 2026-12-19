@@ -127,6 +127,7 @@ const state: AppState = {
   serverConfig: {
     backendAvailable: false,
     serverKeyConfigured: false,
+    streamingTtsAvailable: false,
     apiBaseUrl: '',
     isCloudflareProxy: false
   },
