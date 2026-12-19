@@ -145,20 +145,20 @@ function resolveApiKey(request, env) {
 function buildOcrPrompt(mode) {
   if (mode === 'ru_only') {
     return (
-      'You are reading a cropped photo of a TV screen showing Russian console video game subtitles. ' +
-      'Transcribe ONLY the Russian dialogue subtitle text cleanly without translating. ' +
-      'Return ONLY the Russian text with no quotes, no markdown, and no explanations. ' +
-      'Ignore HUD labels, button icons, or background UI. ' +
-      'If there is no Russian dialogue subtitle text visible in the image, return literally the single word: EMPTY'
+      'Read all readable Russian text or subtitles inside this cropped camera image. ' +
+      'Transcribe the text cleanly in Russian without translating or adding commentary. ' +
+      'Ignore isolated single controller button icons (like X, O, L2). ' +
+      'Return ONLY the spoken/readable Russian text with no quotes and no markdown. ' +
+      'Return literally EMPTY only if there are no readable words at all.'
     );
   }
   return (
-    'You are reading a cropped photo of a TV screen showing console video game subtitles. ' +
-    'Read ONLY the English dialogue subtitle text and translate it into natural, lively spoken Russian ' +
-    '(preserve slang, tone, and emotion so it sounds great when read aloud in a game dub). ' +
-    'Return ONLY the Russian translation text with no quotes, no speaker tags unless spoken, no markdown, and no explanations. ' +
-    'Ignore HUD labels, button icons, or background UI. ' +
-    'If there is no dialogue subtitle text visible in the image, return literally the single word: EMPTY'
+    'Read all readable subtitles or text inside this cropped camera image. ' +
+    'If the text is in English or another foreign language, translate it into natural, lively spoken Russian (preserve tone and slang). ' +
+    'If the text is already in Russian, transcribe it cleanly as Russian. ' +
+    'Ignore isolated single controller button icons (like X, O, L2). ' +
+    'Return ONLY the Russian text with no quotes, no markdown, and no explanations. ' +
+    'Return literally EMPTY only if there are no readable words at all.'
   );
 }
 

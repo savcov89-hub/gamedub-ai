@@ -217,6 +217,8 @@ const demoTv = new DemoTvRenderer(el.demoCanvas, el.viewportContainer);
 let activeOcrAbort: AbortController | null = null;
 let toastTimer: number | null = null;
 let serverConfigPromise: Promise<ServerConfig> | null = null;
+let lastOcrAttemptAt = 0;
+let lastOcrWasEmpty = true;
 
 async function ensureServerConfig(forceRefresh = false): Promise<ServerConfig> {
   if (!forceRefresh && state.serverConfig.backendAvailable && state.serverConfig.serverKeyConfigured) {
@@ -750,11 +752,14 @@ async function processFrame(force: boolean): Promise<void> {
 
   el.cropMetaText.textContent = `Кадр (${captured.width}×${captured.height}):`;
 
-  // Quota saver: skip Gemini call if 16x8 luminance signature didn't change
-  if (!force && !hasFrameChanged(state.lastFrameSig, captured.signature)) {
+  // Quota saver: skip Gemini call if frame didn't change,
+  // EXCEPT periodically re-check every 2.5s when waiting for subtitles (e.g. camera auto-focus settled)
+  const shouldRetryEmpty = lastOcrWasEmpty && Date.now() - lastOcrAttemptAt >= 2500;
+  if (!force && !shouldRetryEmpty && !hasFrameChanged(state.lastFrameSig, captured.signature)) {
     return;
   }
   state.lastFrameSig = captured.signature;
+  lastOcrAttemptAt = Date.now();
 
   if (!hasUsableApiKey()) {
     await ensureServerConfig(false);
@@ -826,13 +831,17 @@ async function processFrame(force: boolean): Promise<void> {
     }
 
     if (res.empty || res.text.length < 2) {
+      lastOcrWasEmpty = true;
       if (state.running) {
         setStatus('Жду субтитры...', 'bg-emerald-400', true);
       } else {
-        setStatus('Субтитры не найдены', 'bg-slate-400', false);
+        setStatus('Текст в рамке не найден', 'bg-slate-400', false);
+        showToast('В голубой рамке текст не распознан — наведите рамку прямо на строки');
       }
       return;
     }
+
+    lastOcrWasEmpty = false;
 
     // Fuzzy deduplication (Dice + Levenshtein >= 80%)
     if (!force && isDuplicateSubtitle(res.text, state.lastSpokenText, 0.8)) {

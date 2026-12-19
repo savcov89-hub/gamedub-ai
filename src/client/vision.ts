@@ -13,10 +13,33 @@ export interface CapturedFrame {
   toJpegBase64: () => string;
 }
 
-const MAX_CROP_WIDTH = 640;
-const JPEG_QUALITY = 0.78;
-const GRID_W = 16;
-const GRID_H = 8;
+const MAX_CROP_WIDTH = 800;
+const JPEG_QUALITY = 0.85;
+const GRID_W = 24;
+const GRID_H = 10;
+
+let sigCanvas: HTMLCanvasElement | null = null;
+
+function computeDownscaledSignature(source: HTMLCanvasElement): Uint8Array {
+  if (!sigCanvas) {
+    sigCanvas = document.createElement('canvas');
+    sigCanvas.width = GRID_W;
+    sigCanvas.height = GRID_H;
+  }
+  const sCtx = sigCanvas.getContext('2d', { willReadFrequently: true });
+  const signature = new Uint8Array(GRID_W * GRID_H);
+  if (!sCtx) return signature;
+
+  // Area-averaged downscale ensures thin subtitle text never falls between single-pixel sample points
+  sCtx.imageSmoothingEnabled = true;
+  sCtx.drawImage(source, 0, 0, GRID_W, GRID_H);
+  const data = sCtx.getImageData(0, 0, GRID_W, GRID_H).data;
+  for (let i = 0; i < GRID_W * GRID_H; i++) {
+    const p = i * 4;
+    signature[i] = Math.round(0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]);
+  }
+  return signature;
+}
 
 /**
  * Crops the exact visible ROI from a <video> or <canvas> taking into account
@@ -83,9 +106,9 @@ export function captureRoiCanvas(params: {
   const sw = Math.max(16, Math.min(srcW - sx, Math.round(roi.w * visW)));
   const sh = Math.max(16, Math.min(srcH - sy, Math.round(roi.h * visH)));
 
-  // Resize to max width 640px for fast upload and quota efficiency
-  const targetW = Math.min(MAX_CROP_WIDTH, Math.max(160, sw));
-  const targetH = Math.max(32, Math.round((sh / sw) * targetW));
+  // Resize to max width 800px for crisp subtitle legibility and fast upload
+  const targetW = Math.min(MAX_CROP_WIDTH, Math.max(240, sw));
+  const targetH = Math.max(48, Math.round((sh / sw) * targetW));
 
   procCanvas.width = targetW;
   procCanvas.height = targetH;
@@ -96,21 +119,7 @@ export function captureRoiCanvas(params: {
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(sourceElement, sx, sy, sw, sh, 0, 0, targetW, targetH);
 
-  // Compute fast 16x8 luminance grid signature (128 cells)
-  const imgData = ctx.getImageData(0, 0, targetW, targetH).data;
-  const signature = new Uint8Array(GRID_W * GRID_H);
-  let cellIdx = 0;
-
-  for (let gy = 0; gy < GRID_H; gy++) {
-    const py = Math.min(targetH - 1, Math.floor(((gy + 0.5) * targetH) / GRID_H));
-    for (let gx = 0; gx < GRID_W; gx++) {
-      const px = Math.min(targetW - 1, Math.floor(((gx + 0.5) * targetW) / GRID_W));
-      const p = (py * targetW + px) * 4;
-      signature[cellIdx++] = Math.round(
-        0.299 * imgData[p] + 0.587 * imgData[p + 1] + 0.114 * imgData[p + 2]
-      );
-    }
-  }
+  const signature = computeDownscaledSignature(procCanvas);
 
   if (showPreview && previewCanvas) {
     previewCanvas.width = targetW;
@@ -135,7 +144,7 @@ export function captureRoiCanvas(params: {
 }
 
 /**
- * Returns true when the 16x8 brightness grid changed enough to justify a Gemini Vision request.
+ * Returns true when the 24x10 area-averaged luminance grid changed enough to justify a Gemini Vision request.
  */
 export function hasFrameChanged(prev: Uint8Array | null, next: Uint8Array): boolean {
   if (!prev || prev.length !== next.length) return true;
@@ -145,9 +154,9 @@ export function hasFrameChanged(prev: Uint8Array | null, next: Uint8Array): bool
   for (let i = 0; i < prev.length; i++) {
     const d = Math.abs(prev[i] - next[i]);
     totalDiff += d;
-    if (d >= 18) changedCells++;
+    if (d >= 12) changedCells++;
   }
 
   const avgDiff = totalDiff / prev.length;
-  return avgDiff > 6.5 || changedCells >= 6;
+  return avgDiff > 3.0 || changedCells >= 4;
 }
