@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="GameDub AI" />
+  <meta name="theme-color" content="#090b10" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <title>GameDub AI — Озвучка субтитров с ТВ</title>
+  <script type="module" crossorigin src="./assets/index-BjoWNRC_.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-y0cHiH_L.css">
+</head>
+<body class="bg-[#090b10] text-slate-100 overflow-hidden">
+  <div class="app-shell w-full max-w-md mx-auto flex flex-col gap-2 overflow-hidden">
+
+    <!-- Header -->
+    <header class="flex items-center justify-between gap-2 shrink-0">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-400 via-teal-400 to-indigo-600 flex items-center justify-center shrink-0 shadow-lg shadow-cyan-500/20">
+          <i data-lucide="audio-lines" class="w-5 h-5 text-slate-950"></i>
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5">
+            <h1 class="text-[15px] font-bold leading-tight tracking-tight truncate">GameDub AI</h1>
+            <button id="ttsBadge" type="button" title="Переключить голос: Нейро / iOS" class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-cyan-400/15 text-cyan-300 border border-cyan-400/30 active:scale-95 transition">Нейро</button>
+          </div>
+          <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
+            <span id="statusDot" class="w-2 h-2 rounded-full bg-slate-500 inline-block shrink-0"></span>
+            <span id="statusText" class="truncate">Готово к запуску</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button id="helpBtn" type="button" class="w-9 h-9 rounded-xl glass flex items-center justify-center text-slate-300 hover:text-white active:scale-95 transition" aria-label="Как добавить на iPhone">
+          <i data-lucide="smartphone" class="w-4 h-4"></i>
+        </button>
+        <button id="settingsBtn" type="button" class="w-9 h-9 rounded-xl glass flex items-center justify-center text-slate-300 hover:text-white active:scale-95 transition relative" aria-label="Настройки">
+          <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+          <span id="keyAlertDot" class="hidden absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-400 border border-[#090b10]"></span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Language Mode & Source Switchers -->
+    <section class="grid grid-cols-2 gap-2 shrink-0">
+      <div class="glass rounded-2xl p-1 flex items-center" role="group" aria-label="Режим языка">
+        <button id="modeEnRuBtn" type="button" class="flex-1 py-2 px-2 rounded-xl text-xs font-bold transition bg-cyan-400 text-slate-950 shadow-sm">
+          EN → RU
+        </button>
+        <button id="modeRuOnlyBtn" type="button" class="flex-1 py-2 px-2 rounded-xl text-xs font-bold transition text-slate-400 hover:text-slate-200">
+          RU → RU
+        </button>
+      </div>
+
+      <div class="glass rounded-2xl p-1 flex items-center" role="group" aria-label="Источник видео">
+        <button id="srcCameraBtn" type="button" class="flex-1 py-2 px-2 rounded-xl text-xs font-semibold transition text-slate-400 hover:text-slate-200 flex items-center justify-center gap-1">
+          <i data-lucide="camera" class="w-3.5 h-3.5"></i>
+          <span>Камера</span>
+        </button>
+        <button id="srcDemoBtn" type="button" class="flex-1 py-2 px-2 rounded-xl text-xs font-semibold transition bg-indigo-500 text-white shadow-sm flex items-center justify-center gap-1">
+          <i data-lucide="tv" class="w-3.5 h-3.5"></i>
+          <span>Демо-ТВ</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- API Error / Missing Key Banner -->
+    <section id="errorBanner" class="hidden shrink-0 rounded-2xl px-3 py-2 bg-rose-500/15 border border-rose-400/30 flex items-center justify-between gap-2 text-xs text-rose-200">
+      <div class="flex items-center gap-2 min-w-0">
+        <i data-lucide="alert-triangle" class="w-4 h-4 text-rose-400 shrink-0"></i>
+        <span id="errorBannerText" class="leading-snug line-clamp-2"></span>
+      </div>
+      <div class="flex items-center gap-1 shrink-0">
+        <button id="errorBannerActionBtn" type="button" class="hidden px-2.5 py-1 rounded-lg bg-rose-400/20 hover:bg-rose-400/30 text-[11px] font-semibold text-white">
+          Ключ
+        </button>
+        <button id="errorBannerCloseBtn" type="button" class="p-1 rounded-lg hover:bg-white/10 text-rose-300" aria-label="Скрыть ошибку">
+          <i data-lucide="x" class="w-3.5 h-3.5"></i>
+        </button>
+      </div>
+    </section>
+
+    <!-- Viewfinder + Interactive ROI -->
+    <section id="viewportContainer" class="relative w-full aspect-[16/10] max-h-[30dvh] rounded-2xl overflow-hidden bg-slate-950 border border-white/10 shadow-2xl select-none shrink-0">
+      <video id="cameraVideo" class="w-full h-full object-cover hidden origin-center" autoplay playsinline muted></video>
+      <canvas id="demoCanvas" class="w-full h-full block origin-center"></canvas>
+
+      <!-- Camera Permission / Fallback Overlay -->
+      <div id="cameraOverlayMsg" class="hidden absolute inset-0 bg-slate-950/92 flex flex-col items-center justify-center p-4 text-center gap-2 z-20">
+        <i data-lucide="video-off" class="w-7 h-7 text-amber-400"></i>
+        <p id="cameraErrorTitle" class="text-sm font-semibold text-white">Нет доступа к камере</p>
+        <p id="cameraErrorDesc" class="text-xs text-slate-400 leading-relaxed max-w-[260px]">
+          Разрешите доступ к камере в Safari или протестируйте работу в «Демо-ТВ».
+        </p>
+        <div class="flex gap-2 mt-1">
+          <button id="retryCameraBtn" type="button" class="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white transition">
+            Повторить
+          </button>
+          <button id="switchToDemoBtn" type="button" class="px-3.5 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-xs font-semibold text-white transition">
+            Демо-ТВ
+          </button>
+        </div>
+      </div>
+
+      <!-- Interactive ROI Box -->
+      <div id="roiBox" class="roi-box z-10" style="left: 10%; top: 64%; width: 80%; height: 28%;">
+        <span class="roi-label">Зона субтитров</span>
+        <div class="roi-handle nw" data-handle="nw"></div>
+        <div class="roi-handle ne" data-handle="ne"></div>
+        <div class="roi-handle sw" data-handle="sw"></div>
+        <div class="roi-handle se" data-handle="se"></div>
+      </div>
+
+      <!-- Top HUD Badges -->
+      <div class="absolute top-2 left-2 right-2 flex items-center justify-between gap-1.5 pointer-events-none z-10">
+        <span id="modelBadge" class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-black/70 text-slate-200 border border-white/10 backdrop-blur truncate max-w-[58%]">
+          gemini-3.1-flash-lite
+        </span>
+        <span id="latencyBadge" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-black/70 text-cyan-300 border border-cyan-400/25 backdrop-blur tabular-nums shrink-0">
+          — мс
+        </span>
+      </div>
+    </section>
+
+    <!-- Zoom & ROI Reset Bar -->
+    <section class="glass rounded-2xl px-3 py-2 flex items-center gap-2.5 shrink-0">
+      <div class="flex items-center gap-1 text-xs text-slate-400 shrink-0">
+        <i data-lucide="zoom-in" class="w-4 h-4 text-cyan-400"></i>
+        <span>Зум</span>
+      </div>
+      <input id="zoomSlider" type="range" min="1" max="3" step="0.1" value="1" class="flex-1 h-1.5 bg-slate-700 rounded-lg cursor-pointer" aria-label="Зум камеры" />
+      <span id="zoomValue" class="text-xs font-semibold text-slate-200 w-9 text-right tabular-nums">1.0×</span>
+      <button id="resetRoiBtn" type="button" class="text-[11px] font-medium px-2.5 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 text-slate-200 active:scale-95 transition shrink-0">
+        Сброс рамки
+      </button>
+    </section>
+
+    <!-- Primary Action Buttons -->
+    <section class="grid grid-cols-4 gap-2 shrink-0">
+      <button id="toggleRunBtn" type="button" class="col-span-3 py-3 px-4 rounded-2xl bg-gradient-to-r from-cyan-400 to-emerald-400 text-slate-950 font-bold text-sm shadow-lg shadow-cyan-500/20 active:scale-[0.98] transition flex items-center justify-center gap-2">
+        <i id="toggleRunIcon" data-lucide="play" class="w-4 h-4 fill-current"></i>
+        <span id="toggleRunLabel">Запустить озвучку</span>
+      </button>
+      <button id="scanOnceBtn" type="button" class="col-span-1 py-2.5 px-2 rounded-2xl glass hover:bg-white/10 text-slate-200 font-semibold text-xs active:scale-[0.98] transition flex flex-col items-center justify-center gap-0.5" title="Распознать один кадр сейчас">
+        <i data-lucide="scan-text" class="w-4 h-4 text-cyan-400"></i>
+        <span class="text-[10px]">Кадр</span>
+      </button>
+    </section>
+
+    <!-- Current Subtitle Card + Crop Preview -->
+    <section class="glass rounded-2xl p-3 flex flex-col gap-1.5 shrink-0">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Текущая реплика</span>
+        <div class="flex items-center gap-1.5">
+          <button id="muteBtn" type="button" class="px-2.5 py-1 rounded-lg bg-white/6 hover:bg-white/12 text-[11px] font-medium text-slate-200 flex items-center gap-1 active:scale-95 transition">
+            <i id="muteIcon" data-lucide="volume-2" class="w-3.5 h-3.5 text-emerald-400"></i>
+            <span id="muteLabel">Звук</span>
+          </button>
+          <button id="replayBtn" type="button" class="px-2.5 py-1 rounded-lg bg-white/6 hover:bg-white/12 text-[11px] font-medium text-slate-200 flex items-center gap-1 active:scale-95 transition">
+            <i data-lucide="rotate-ccw" class="w-3.5 h-3.5 text-cyan-400"></i>
+            <span>Повтор</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="ruOutput" class="text-[15px] font-semibold text-white leading-snug min-h-[2.4rem] line-clamp-3">
+        Наведите рамку на субтитры и нажмите «Запустить озвучку».
+      </div>
+
+      <div id="cropPreviewWrap" class="pt-1.5 border-t border-white/6 flex items-center justify-between gap-2">
+        <span id="cropMetaText" class="text-[10px] text-slate-400 shrink-0">Кадр в Gemini:</span>
+        <canvas id="cropCanvas" class="h-7 max-w-[66%] rounded border border-white/12 bg-black object-contain"></canvas>
+      </div>
+    </section>
+
+    <!-- History Card (fills remaining viewport height cleanly with internal scroll) -->
+    <section class="glass rounded-2xl p-3 flex-1 min-h-0 flex flex-col gap-1.5">
+      <div class="flex items-center justify-between shrink-0">
+        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">История (последние 10)</span>
+        <button id="clearHistoryBtn" type="button" class="text-[11px] text-slate-400 hover:text-rose-400 transition">
+          Очистить
+        </button>
+      </div>
+      <div id="historyList" class="flex-1 min-h-0 flex flex-col gap-1.5 overflow-y-auto no-scrollbar pr-0.5">
+        <p class="text-xs text-slate-500 py-1.5">Здесь появятся озвученные реплики. Нажмите на любую для повтора.</p>
+      </div>
+    </section>
+
+    <canvas id="procCanvas" class="hidden"></canvas>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-3">
+    <div class="w-full max-w-md bg-[#111622] border border-white/10 rounded-3xl p-4 max-h-[88dvh] overflow-y-auto flex flex-col gap-3.5 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-bold text-white">Настройки GameDub AI</h2>
+        <button id="closeSettingsBtn" type="button" class="p-1.5 rounded-xl bg-white/6 hover:bg-white/12 text-slate-300">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <!-- Gemini API Key -->
+      <div class="flex flex-col gap-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <label for="apiKeyInput" class="text-xs font-semibold text-slate-200">Gemini API Key</label>
+          <span id="serverKeyStatus" class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/25">
+            Проверка прокси...
+          </span>
+        </div>
+        <input id="apiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="AIza... или AQ.Ab8..." class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400" />
+        <p id="apiKeyHint" class="text-[11px] text-slate-400 leading-snug">
+          Если ключ задан в секретах Cloudflare Worker (<code class="text-cyan-300">GEMINI_API_KEY</code>), это поле можно оставить пустым. Иначе ключ сохранится только в памяти этого устройства.
+        </p>
+      </div>
+
+      <!-- Cloudflare Worker Proxy URL -->
+      <div class="flex flex-col gap-1.5">
+        <label for="proxyUrlInput" class="text-xs font-semibold text-slate-200">Бесплатный прокси (Cloudflare Worker)</label>
+        <input id="proxyUrlInput" type="url" autocomplete="off" spellcheck="false" placeholder="https://gamedub-ai-api.savcov89.workers.dev" class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-400" />
+        <p class="text-[11px] text-slate-400 leading-snug">
+          Проксирует запросы к Gemini API без гео-блокировок и хранит секрет на сервере.
+        </p>
+      </div>
+
+      <!-- Gemini Model -->
+      <div class="flex flex-col gap-1.5">
+        <label for="geminiModelSelect" class="text-xs font-semibold text-slate-200">Модель Gemini Vision</label>
+        <select id="geminiModelSelect" class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400">
+          <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (быстрая и дешёвая — по умолчанию)</option>
+          <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (экономичная)</option>
+          <option value="gemini-2.5-flash">gemini-2.5-flash (повышенная точность)</option>
+          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (новейшая быстрая)</option>
+        </select>
+      </div>
+
+      <!-- TTS Engine Switcher -->
+      <div class="flex flex-col gap-1.5">
+        <label class="text-xs font-semibold text-slate-200">Движок озвучки</label>
+        <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-900 border border-white/10">
+          <button id="ttsEngineNeuralBtn" type="button" class="py-2 px-2 rounded-lg text-xs font-semibold transition bg-cyan-400 text-slate-950">
+            Нейроголос (приятнее)
+          </button>
+          <button id="ttsEngineIosBtn" type="button" class="py-2 px-2 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white">
+            Голос iOS (мгновенно)
+          </button>
+        </div>
+      </div>
+
+      <!-- iOS Voice Selector -->
+      <div id="iosVoiceGroup" class="hidden flex flex-col gap-1.5">
+        <div class="flex items-center justify-between">
+          <label for="voiceSelect" class="text-xs font-semibold text-slate-200">Русский голос iOS</label>
+          <button id="testVoiceBtn" type="button" class="text-[11px] text-cyan-400 hover:text-cyan-300 font-semibold">
+            Тест голоса
+          </button>
+        </div>
+        <select id="voiceSelect" class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400">
+          <option value="">Автовыбор (Siri / улучшенный)</option>
+        </select>
+      </div>
+
+      <!-- Neural Voice Selector -->
+      <div id="neuralVoiceGroup" class="flex flex-col gap-2">
+        <div class="flex items-center justify-between">
+          <label for="neuralVoiceSelect" class="text-xs font-semibold text-slate-200">Нейроголос Gemini TTS</label>
+          <button id="testNeuralVoiceBtn" type="button" class="text-[11px] text-cyan-400 hover:text-cyan-300 font-semibold">
+            Тест нейроголоса
+          </button>
+        </div>
+        <select id="neuralVoiceSelect" class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400">
+          <option value="Algieba">Algieba — бархатный мужской (дубляж)</option>
+          <option value="Sulafat">Sulafat — тёплый мягкий женский</option>
+          <option value="Achird">Achird — дружелюбный мужской</option>
+          <option value="Despina">Despina — плавный приятный женский</option>
+          <option value="Umbriel">Umbriel — спокойный естественный мужской</option>
+          <option value="Aoede">Aoede — живой выразительный женский</option>
+          <option value="Vindemiatrix">Vindemiatrix — нежный мягкий женский</option>
+          <option value="Orus">Orus — глубокий уверенный мужской</option>
+          <option value="Puck">Puck — динамичный мужской</option>
+          <option value="Fenrir">Fenrir — эмоциональный мужской</option>
+          <option value="Kore">Kore — чёткий дикторский женский</option>
+        </select>
+        <div class="flex flex-col gap-1">
+          <label for="voiceStyleSelect" class="text-xs font-semibold text-slate-200">Интонация и подача</label>
+          <select id="voiceStyleSelect" class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400">
+            <option value="dub">Живой кинодубляж (рекомендуем)</option>
+            <option value="warm">Тёплый и мягкий</option>
+            <option value="action">Динамичный экшен</option>
+            <option value="calm">Спокойный рассказчик</option>
+          </select>
+        </div>
+        <p class="text-[11px] text-slate-400">Студийный нейроголос Gemini 3.8 Flash-Lite TTS (WAV с мягким затуханием и кэшем повторов).</p>
+      </div>
+
+      <!-- Speed & Interval -->
+      <div class="grid grid-cols-2 gap-3">
+        <div class="flex flex-col gap-1">
+          <div class="flex justify-between text-xs">
+            <span class="text-slate-300">Скорость речи</span>
+            <span id="rateVal" class="text-cyan-300 font-semibold tabular-nums">1.00×</span>
+          </div>
+          <input id="rateSlider" type="range" min="0.8" max="1.6" step="0.05" value="1.0" class="w-full" />
+        </div>
+        <div class="flex flex-col gap-1">
+          <div class="flex justify-between text-xs">
+            <span class="text-slate-300">Интервал OCR</span>
+            <span id="intervalVal" class="text-cyan-300 font-semibold tabular-nums">1000 мс</span>
+          </div>
+          <input id="intervalSlider" type="range" min="400" max="2000" step="100" value="1000" class="w-full" />
+        </div>
+      </div>
+
+      <!-- Toggles -->
+      <div class="flex flex-col gap-2.5 pt-2 border-t border-white/10">
+        <label class="flex items-center justify-between gap-3 cursor-pointer">
+          <div>
+            <div class="text-xs font-semibold text-slate-200">Прерывать прошлую фразу</div>
+            <div class="text-[11px] text-slate-400">Сразу читать новую реплику без задержки</div>
+          </div>
+          <input id="interruptToggle" type="checkbox" checked class="w-5 h-5 accent-cyan-400 rounded" />
+        </label>
+
+        <label class="flex items-center justify-between gap-3 cursor-pointer">
+          <div>
+            <div class="text-xs font-semibold text-slate-200">Показывать мини-превью кадра</div>
+            <div class="text-[11px] text-slate-400">Точно то изображение, что уходит в Gemini</div>
+          </div>
+          <input id="previewToggle" type="checkbox" checked class="w-5 h-5 accent-cyan-400 rounded" />
+        </label>
+      </div>
+
+      <button id="saveSettingsBtn" type="button" class="w-full py-3 rounded-2xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-sm transition">
+        Сохранить и закрыть
+      </button>
+    </div>
+  </div>
+
+  <!-- iPhone PWA Install Help Modal -->
+  <div id="helpModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-3">
+    <div class="w-full max-w-md bg-[#111622] border border-white/10 rounded-3xl p-5 max-h-[86dvh] overflow-y-auto flex flex-col gap-3.5 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-bold text-white">Установка на iPhone (Safari)</h2>
+        <button id="closeHelpBtn" type="button" class="p-1.5 rounded-xl bg-white/6 hover:bg-white/12 text-slate-300">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <ol class="text-xs text-slate-300 space-y-2.5 list-decimal pl-4 leading-relaxed">
+        <li>
+          <strong class="text-white">Добавьте на экран «Домой»:</strong> в Safari нажмите кнопку «Поделиться» (квадрат со стрелкой вверх) → <strong class="text-white">«На экран «Домой»»</strong>. Приложение откроется на весь экран без адресной строки.
+        </li>
+        <li>
+          <strong class="text-white">Ключ Gemini API:</strong> если <code class="px-1 py-0.5 rounded bg-white/10 text-cyan-300">GEMINI_API_KEY</code> добавлен в секреты бесплатного Cloudflare Worker, на iPhone ничего вводить не нужно — всё работает сразу. Либо вставьте свой ключ в «Настройки».
+        </li>
+        <li>
+          <strong class="text-white">Наведите на телевизор:</strong> переключите источник на «Камера», подгоните зум и голубую рамку под строку субтитров, затем нажмите <strong class="text-white">«Запустить озвучку»</strong>.
+        </li>
+      </ol>
+
+      <div class="p-3 rounded-2xl bg-cyan-500/10 border border-cyan-400/20 text-[11px] text-cyan-200 leading-relaxed">
+        Совет для лучшего голоса iOS: «Настройки → Универсальный доступ → Устный контент → Голоса → Русский» — скачайте бесплатный улучшенный голос (Milena Enhanced / Siri), и он сразу появится в списке голосов.
+      </div>
+
+      <button id="closeHelpBottomBtn" type="button" class="w-full py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-white font-semibold text-sm transition">
+        Понятно
+      </button>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl bg-slate-900/95 border border-white/15 text-xs font-medium text-white shadow-2xl max-w-[90vw] text-center"></div>
+
+</body>
+</html>
