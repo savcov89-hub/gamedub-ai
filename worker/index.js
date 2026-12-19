@@ -71,15 +71,69 @@ function corsHeaders(request) {
   return headers;
 }
 
-function jsonResponse(request, status, data) {
+const RATE_LIMIT_PER_MIN = 30;
+const GLOBAL_RATE_LIMIT_PER_MIN = 60;
+
+function jsonResponse(request, status, data, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
-      ...corsHeaders(request)
+      ...corsHeaders(request),
+      ...extraHeaders
     }
   });
+}
+
+async function checkAccessAndRateLimit(request, env, routeName) {
+  const hasCustomKey = Boolean((request.headers.get('x-gemini-api-key') || '').trim());
+  const origin = request.headers.get('Origin') || '';
+
+  // Protect the server-side GEMINI_API_KEY so only the GameDub AI web app can call it
+  if (!hasCustomKey && !isAllowedOrigin(origin)) {
+    console.warn(JSON.stringify({ event: 'origin_blocked', route: routeName, origin: origin || '(none)' }));
+    return jsonResponse(request, 403, {
+      code: 'FORBIDDEN_ORIGIN',
+      error: 'Доступ к серверному ключу разрешён только из приложения GameDub AI.'
+    });
+  }
+
+  const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+
+  if (env.API_RATE_LIMITER && typeof env.API_RATE_LIMITER.limit === 'function') {
+    const perIp = await env.API_RATE_LIMITER.limit({ key: `ip:${clientIp}` });
+    if (!perIp.success) {
+      console.warn(JSON.stringify({ event: 'rate_limited_ip', route: routeName }));
+      return jsonResponse(
+        request,
+        429,
+        {
+          code: 'RATE_LIMIT',
+          error: `Слишком частые запросы (лимит ${RATE_LIMIT_PER_MIN}/мин). Подождите минуту или увеличьте интервал OCR.`
+        },
+        { 'Retry-After': '60' }
+      );
+    }
+  }
+
+  if (env.GLOBAL_RATE_LIMITER && typeof env.GLOBAL_RATE_LIMITER.limit === 'function') {
+    const globalCheck = await env.GLOBAL_RATE_LIMITER.limit({ key: 'global:gamedub-ai' });
+    if (!globalCheck.success) {
+      console.warn(JSON.stringify({ event: 'rate_limited_global', route: routeName }));
+      return jsonResponse(
+        request,
+        429,
+        {
+          code: 'RATE_LIMIT',
+          error: 'Превышен общий лимит прокси в минуту. Попробуйте через несколько секунд.'
+        },
+        { 'Retry-After': '60' }
+      );
+    }
+  }
+
+  return null;
 }
 
 function resolveApiKey(request, env) {
@@ -383,11 +437,18 @@ export default {
         defaultModel: 'gemini-3.1-flash-lite',
         neuralTtsAvailable: true,
         defaultVoice: 'Algieba',
-        proxy: 'cloudflare-workers'
+        proxy: 'cloudflare-workers',
+        rateLimit: {
+          perMinute: RATE_LIMIT_PER_MIN,
+          globalPerMinute: GLOBAL_RATE_LIMIT_PER_MIN
+        }
       });
     }
 
     if (url.pathname === '/api/ocr' && request.method === 'POST') {
+      const blocked = await checkAccessAndRateLimit(request, env, 'ocr');
+      if (blocked) return blocked;
+
       const apiKey = resolveApiKey(request, env);
       if (!apiKey) {
         return jsonResponse(request, 401, {
@@ -443,6 +504,9 @@ export default {
     }
 
     if (url.pathname === '/api/tts' && request.method === 'POST') {
+      const blocked = await checkAccessAndRateLimit(request, env, 'tts');
+      if (blocked) return blocked;
+
       const apiKey = resolveApiKey(request, env);
       if (!apiKey) {
         return jsonResponse(request, 401, {
