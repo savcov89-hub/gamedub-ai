@@ -13,6 +13,7 @@ export const DEFAULT_PROXY_URL = 'https://gamedub-ai-api.savcov89.workers.dev';
 export interface ServerConfig {
   backendAvailable: boolean;
   serverKeyConfigured: boolean;
+  cloudTtsAvailable: boolean;
   streamingTtsAvailable: boolean;
   apiBaseUrl: string;
   isCloudflareProxy: boolean;
@@ -129,7 +130,13 @@ function cleanGeminiOutput(raw: string): string {
 async function probeConfigUrl(
   baseUrl: string,
   retries = 1
-): Promise<{ ok: boolean; serverKeyConfigured: boolean; streamingTtsAvailable: boolean; isCloudflareProxy: boolean }> {
+): Promise<{
+  ok: boolean;
+  serverKeyConfigured: boolean;
+  cloudTtsAvailable: boolean;
+  streamingTtsAvailable: boolean;
+  isCloudflareProxy: boolean;
+}> {
   const endpoint = baseUrl ? `${baseUrl}/api/config` : './api/config';
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
@@ -140,23 +147,37 @@ async function probeConfigUrl(
       });
       if (!resp.ok) {
         if (resp.status === 404 || attempt === retries) {
-          return { ok: false, serverKeyConfigured: false, streamingTtsAvailable: false, isCloudflareProxy: false };
+          return {
+            ok: false,
+            serverKeyConfigured: false,
+            cloudTtsAvailable: false,
+            streamingTtsAvailable: false,
+            isCloudflareProxy: false
+          };
         }
         await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
         continue;
       }
       const ct = resp.headers.get('content-type') || '';
       if (!ct.includes('application/json')) {
-        return { ok: false, serverKeyConfigured: false, streamingTtsAvailable: false, isCloudflareProxy: false };
+        return {
+          ok: false,
+          serverKeyConfigured: false,
+          cloudTtsAvailable: false,
+          streamingTtsAvailable: false,
+          isCloudflareProxy: false
+        };
       }
       const data = (await resp.json()) as {
         serverKeyConfigured?: boolean;
+        cloudTtsAvailable?: boolean;
         streamingTtsAvailable?: boolean;
         proxy?: string;
       };
       return {
         ok: true,
         serverKeyConfigured: Boolean(data.serverKeyConfigured),
+        cloudTtsAvailable: Boolean(data.cloudTtsAvailable),
         streamingTtsAvailable: Boolean(data.streamingTtsAvailable),
         isCloudflareProxy: data.proxy === 'cloudflare-workers' || Boolean(baseUrl)
       };
@@ -165,10 +186,22 @@ async function probeConfigUrl(
         await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
         continue;
       }
-      return { ok: false, serverKeyConfigured: false, streamingTtsAvailable: false, isCloudflareProxy: false };
+      return {
+        ok: false,
+        serverKeyConfigured: false,
+        cloudTtsAvailable: false,
+        streamingTtsAvailable: false,
+        isCloudflareProxy: false
+      };
     }
   }
-  return { ok: false, serverKeyConfigured: false, streamingTtsAvailable: false, isCloudflareProxy: false };
+  return {
+    ok: false,
+    serverKeyConfigured: false,
+    cloudTtsAvailable: false,
+    streamingTtsAvailable: false,
+    isCloudflareProxy: false
+  };
 }
 
 /**
@@ -186,6 +219,7 @@ export async function detectServerConfig(proxyUrl = DEFAULT_PROXY_URL): Promise<
       return {
         backendAvailable: true,
         serverKeyConfigured: local.serverKeyConfigured,
+        cloudTtsAvailable: local.cloudTtsAvailable,
         streamingTtsAvailable: local.streamingTtsAvailable,
         apiBaseUrl: '',
         isCloudflareProxy: false
@@ -201,6 +235,7 @@ export async function detectServerConfig(proxyUrl = DEFAULT_PROXY_URL): Promise<
       return {
         backendAvailable: true,
         serverKeyConfigured: remote.serverKeyConfigured,
+        cloudTtsAvailable: remote.cloudTtsAvailable,
         streamingTtsAvailable: remote.streamingTtsAvailable,
         apiBaseUrl: normalized,
         isCloudflareProxy: true
@@ -211,6 +246,7 @@ export async function detectServerConfig(proxyUrl = DEFAULT_PROXY_URL): Promise<
   return {
     backendAvailable: false,
     serverKeyConfigured: false,
+    cloudTtsAvailable: false,
     streamingTtsAvailable: false,
     apiBaseUrl: '',
     isCloudflareProxy: false
@@ -470,6 +506,55 @@ export async function openNeuralTtsStream(params: {
   const rateHeader = parseInt(resp.headers.get('X-Sample-Rate') || '24000', 10);
   const sampleRate = Number.isFinite(rateHeader) && rateHeader >= 8000 ? rateHeader : 24000;
   return { reader: resp.body.getReader(), sampleRate };
+}
+
+export interface NeuralTtsAudioResult {
+  buffer: ArrayBuffer;
+  rateApplied: boolean;
+  provider: string;
+}
+
+/**
+ * Fetches neural voice audio from Cloudflare Worker /api/tts (Google Cloud Chirp 3 HD MP3, ~0.8s, 1000 RPM)
+ * or falls back directly to Gemini TTS WAV.
+ */
+export async function fetchNeuralTtsAudio(params: {
+  text: string;
+  voice: string;
+  style?: VoiceStyleId;
+  rate?: number;
+  customApiKey: string;
+  serverConfig: ServerConfig;
+  signal?: AbortSignal;
+}): Promise<NeuralTtsAudioResult> {
+  const { text, voice, style = 'dub', rate = 1.0, customApiKey, serverConfig, signal } = params;
+
+  if (serverConfig.backendAvailable) {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (!serverConfig.serverKeyConfigured && customApiKey.trim()) {
+      headers['x-gemini-api-key'] = customApiKey.trim();
+    }
+
+    const resp = await fetch(apiEndpoint(serverConfig, '/api/tts'), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text, voice, style, rate }),
+      signal
+    });
+    if (!resp.ok) {
+      const payload = (await resp.json().catch(() => ({}))) as { code?: string; error?: string };
+      if (payload.code === 'NO_KEY') {
+        throw new ApiError(payload.error || 'Для нейроголоса нужен Gemini API Key.', 401, 'NO_KEY');
+      }
+      throw formatGeminiHttpError(resp.status, payload.error || 'Ошибка нейроголоса');
+    }
+    const rateApplied = resp.headers.get('X-TTS-Rate-Applied') === '1';
+    const provider = resp.headers.get('X-TTS-Provider') || 'gemini-tts';
+    return { buffer: await resp.arrayBuffer(), rateApplied, provider };
+  }
+
+  const blob = await fetchNeuralTtsWav({ text, voice, style, customApiKey, serverConfig, signal });
+  return { buffer: await blob.arrayBuffer(), rateApplied: false, provider: 'gemini-tts-direct' };
 }
 
 /**

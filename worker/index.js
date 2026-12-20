@@ -45,6 +45,85 @@ const TTS_MODELS = [
   'gemini-2.5-flash-preview-tts'
 ];
 
+const CHIRP3_VOICES = new Set([
+  'Aoede',
+  'Charon',
+  'Fenrir',
+  'Kore',
+  'Leda',
+  'Orus',
+  'Puck',
+  'Zephyr'
+]);
+
+const CHIRP3_VOICE_ALIASES = {
+  Algieba: 'Charon',
+  Umbriel: 'Charon',
+  Achird: 'Orus',
+  Sulafat: 'Aoede',
+  Vindemiatrix: 'Aoede',
+  Despina: 'Leda'
+};
+
+function resolveChirp3Voice(voice) {
+  const clean = typeof voice === 'string' ? voice.trim() : '';
+  if (CHIRP3_VOICES.has(clean)) return clean;
+  if (CHIRP3_VOICE_ALIASES[clean]) return CHIRP3_VOICE_ALIASES[clean];
+  return 'Charon';
+}
+
+async function performCloudChirpTts({ text, voice = 'Charon', rate = 1.0, apiKey }) {
+  const chirpName = resolveChirp3Voice(voice);
+  const fullVoiceName = `ru-RU-Chirp3-HD-${chirpName}`;
+  const numericRate = Number(rate);
+  const speakingRate = Number.isFinite(numericRate) ? Math.min(1.6, Math.max(0.75, numericRate)) : 1.0;
+
+  const resp = await fetch('https://texttospeech.googleapis.com/v1/text:synthesize', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey
+    },
+    body: JSON.stringify({
+      input: { text },
+      voice: {
+        languageCode: 'ru-RU',
+        name: fullVoiceName
+      },
+      audioConfig: {
+        audioEncoding: 'MP3',
+        speakingRate
+      }
+    })
+  });
+
+  if (!resp.ok) {
+    let errMsg = 'Cloud TTS error';
+    try {
+      const j = await resp.json();
+      errMsg = j?.error?.message || errMsg;
+    } catch {
+      // ignore
+    }
+    return { ok: false, status: resp.status, error: errMsg };
+  }
+
+  const json = await resp.json();
+  if (!json?.audioContent) {
+    return { ok: false, status: 502, error: 'Empty Cloud TTS audio' };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    bytes: base64ToUint8Array(json.audioContent),
+    contentType: 'audio/mpeg',
+    model: fullVoiceName,
+    provider: 'cloud-chirp3-hd',
+    rateApplied: true
+  };
+}
+
 const STATIC_ALLOWED_ORIGINS = new Set([
   'https://savcov89-hub.github.io',
   'http://localhost:5173',
@@ -64,7 +143,7 @@ function corsHeaders(request) {
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, x-gemini-api-key',
-    'Access-Control-Expose-Headers': 'X-Audio-Format, X-Sample-Rate, X-TTS-Model',
+    'Access-Control-Expose-Headers': 'X-Audio-Format, X-Sample-Rate, X-TTS-Model, X-TTS-Provider, X-TTS-Rate-Applied',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin'
   };
@@ -550,12 +629,14 @@ export default {
     }
 
     const serverKeyConfigured = Boolean((env.GEMINI_API_KEY || '').trim());
+    const cloudTtsAvailable = Boolean((env.GOOGLE_TTS_API_KEY || '').trim());
 
     if (url.pathname === '/' && request.method === 'GET') {
       return jsonResponse(request, 200, {
         service: 'gamedub-ai-api',
         status: 'ok',
         serverKeyConfigured,
+        cloudTtsAvailable,
         appUrl: 'https://savcov89-hub.github.io/gamedub-ai/'
       });
     }
@@ -566,8 +647,9 @@ export default {
         models: ALLOWED_MODELS,
         defaultModel: 'gemini-3.1-flash-lite',
         neuralTtsAvailable: true,
+        cloudTtsAvailable,
         streamingTtsAvailable: true,
-        defaultVoice: 'Algieba',
+        defaultVoice: 'Charon',
         proxy: 'cloudflare-workers',
         rateLimit: {
           perMinute: RATE_LIMIT_PER_MIN,
@@ -700,8 +782,9 @@ export default {
       const blocked = await checkAccessAndRateLimit(request, env, 'tts');
       if (blocked) return blocked;
 
+      const cloudTtsKey = (env.GOOGLE_TTS_API_KEY || '').trim();
       const apiKey = resolveApiKey(request, env);
-      if (!apiKey) {
+      if (!cloudTtsKey && !apiKey) {
         return jsonResponse(request, 401, {
           code: 'NO_KEY',
           error: 'GEMINI_API_KEY не настроен на сервере.'
@@ -715,18 +798,52 @@ export default {
           return jsonResponse(request, 400, { error: 'Пустой текст для озвучки' });
         }
 
-        const result = await performGeminiTts({
-          text,
-          voice: typeof body.voice === 'string' ? body.voice.trim() : 'Algieba',
-          style: typeof body.style === 'string' ? body.style.trim() : 'dub',
-          apiKey
-        });
+        const requestedVoice = typeof body.voice === 'string' ? body.voice.trim() : 'Charon';
+        const requestedStyle = typeof body.style === 'string' ? body.style.trim() : 'dub';
+        const requestedRate = typeof body.rate === 'number' ? body.rate : 1.0;
+
+        let result = null;
+        // 1. Primary: Google Cloud Chirp 3: HD (~0.8s MP3, 1000 RPM, 1M free chars/mo + Welcome credit)
+        if (cloudTtsKey) {
+          const cloudRes = await performCloudChirpTts({
+            text,
+            voice: requestedVoice,
+            rate: requestedRate,
+            apiKey: cloudTtsKey
+          });
+          if (cloudRes.ok) {
+            result = cloudRes;
+          } else {
+            console.warn(
+              JSON.stringify({
+                event: 'cloud_tts_fallback',
+                status: cloudRes.status,
+                error: cloudRes.error
+              })
+            );
+          }
+        }
+
+        // 2. Fallback: Gemini TTS
+        if (!result && apiKey) {
+          result = await performGeminiTts({
+            text,
+            voice: requestedVoice,
+            style: requestedStyle,
+            apiKey
+          });
+        }
+
+        if (!result) {
+          return jsonResponse(request, 502, { error: 'TTS unavailable' });
+        }
 
         console.log(
           JSON.stringify({
             event: 'tts',
             ok: result.ok,
             status: result.status,
+            provider: result.provider || 'gemini-tts',
             model: result.model,
             error: result.ok ? undefined : result.error,
             latencyMs: Date.now() - t0
@@ -744,6 +861,9 @@ export default {
           headers: {
             'Content-Type': result.contentType,
             'Cache-Control': 'no-store',
+            'X-TTS-Model': result.model || '',
+            'X-TTS-Provider': result.provider || 'gemini-tts',
+            'X-TTS-Rate-Applied': result.rateApplied ? '1' : '0',
             ...corsHeaders(request)
           }
         });

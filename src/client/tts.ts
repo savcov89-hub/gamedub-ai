@@ -1,6 +1,6 @@
 import {
   ApiError,
-  fetchNeuralTtsWav,
+  fetchNeuralTtsAudio,
   openNeuralTtsStream,
   type ServerConfig,
   type VoiceStyleId
@@ -485,25 +485,28 @@ export class SpeechController {
     return concatFloat32(allRawFloatChunks);
   }
 
-  private async playWavFallback(
-    wavBytes: ArrayBuffer,
+  private async playDecodedAudio(
+    encodedBytes: ArrayBuffer,
     rate: number,
+    rateAlreadyApplied: boolean,
     signal: AbortSignal,
     onPlaybackChange?: (playing: boolean) => void
   ): Promise<CachedAudioEntry | null> {
     const ctx = await this.ensureRunningAudioContext();
     if (signal.aborted) return null;
 
-    const decoded = await ctx.decodeAudioData(wavBytes.slice(0));
+    const decoded = await ctx.decodeAudioData(encodedBytes.slice(0));
     if (signal.aborted) return null;
 
     const rawCopy = new Float32Array(decoded.getChannelData(0));
-    const stretched = timeStretchAudioBuffer(ctx, decoded, rate);
+    const bufferToPlay = rateAlreadyApplied
+      ? decoded
+      : timeStretchAudioBuffer(ctx, decoded, rate);
     if (signal.aborted) return null;
 
     this.stopActiveWebAudio();
     const source = ctx.createBufferSource();
-    source.buffer = stretched;
+    source.buffer = bufferToPlay;
     source.playbackRate.value = 1.0;
     source.connect(ctx.destination);
     this.activeSources.add(source);
@@ -553,18 +556,51 @@ export class SpeechController {
     this.neuralPlaying = true;
 
     try {
-      const voice = opts.neuralVoice || 'Algieba';
+      const voice = opts.neuralVoice || 'Charon';
       const style = opts.voiceStyle || 'dub';
-      const cacheKey = `${voice}|${style}|${text}`;
+      const useCloudChirp = opts.serverConfig.backendAvailable && opts.serverConfig.cloudTtsAvailable;
+      const cacheKey = useCloudChirp
+        ? `chirp|${voice}|${opts.rate.toFixed(2)}|${text}`
+        : `${voice}|${style}|${text}`;
 
       // 1. Instant 0ms replay from cache
       const cached = this.getCachedAudio(cacheKey);
       if (cached) {
-        await this.playCachedFloat32(cached, opts.rate, controller.signal, opts.onPlaybackChange);
+        await this.playCachedFloat32(
+          cached,
+          useCloudChirp ? 1.0 : opts.rate,
+          controller.signal,
+          opts.onPlaybackChange
+        );
         return;
       }
 
-      // 2. Real-time PCM streaming via Cloudflare Worker (/api/tts-stream)
+      // 2. Primary: Google Cloud Chirp 3: HD MP3 (~0.8s, 1000 RPM, native pitch-perfect speakingRate)
+      if (useCloudChirp) {
+        const res = await fetchNeuralTtsAudio({
+          text,
+          voice,
+          style,
+          rate: opts.rate,
+          customApiKey: opts.customApiKey,
+          serverConfig: opts.serverConfig,
+          signal: controller.signal
+        });
+        if (controller.signal.aborted || opts.muted) return;
+        const entry = await this.playDecodedAudio(
+          res.buffer,
+          opts.rate,
+          res.rateApplied,
+          controller.signal,
+          opts.onPlaybackChange
+        );
+        if (entry && !controller.signal.aborted) {
+          this.putCachedAudio(cacheKey, entry);
+        }
+        return;
+      }
+
+      // 3. Secondary: Real-time PCM streaming via Gemini TTS (/api/tts-stream)
       if (opts.serverConfig.backendAvailable && opts.serverConfig.streamingTtsAvailable) {
         const { reader, sampleRate } = await openNeuralTtsStream({
           text,
@@ -587,21 +623,22 @@ export class SpeechController {
         return;
       }
 
-      // 3. Fallback: non-streaming WAV (local Node server or direct mode)
-      const wavBlob = await fetchNeuralTtsWav({
+      // 4. Fallback: non-streaming audio
+      const res = await fetchNeuralTtsAudio({
         text,
         voice,
         style,
+        rate: opts.rate,
         customApiKey: opts.customApiKey,
         serverConfig: opts.serverConfig,
         signal: controller.signal
       });
       if (controller.signal.aborted || opts.muted) return;
 
-      const wavBytes = await wavBlob.arrayBuffer();
-      const entry = await this.playWavFallback(
-        wavBytes,
+      const entry = await this.playDecodedAudio(
+        res.buffer,
         opts.rate,
+        res.rateApplied,
         controller.signal,
         opts.onPlaybackChange
       );

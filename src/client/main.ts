@@ -62,9 +62,19 @@ interface HistoryItem {
 }
 
 const DEFAULT_ROI: RoiRect = { x: 0.1, y: 0.64, w: 0.8, h: 0.28 };
-const PREFS_KEY = 'gamedub_ai_prefs_v4';
-const LEGACY_PREFS_KEY = 'gamedub_ai_prefs_v3';
+const PREFS_KEY = 'gamedub_ai_prefs_v5';
+const LEGACY_PREFS_KEY = 'gamedub_ai_prefs_v4';
 const MAX_HISTORY = 10;
+
+const VALID_CHIRP_VOICES = new Set(['Charon', 'Orus', 'Aoede', 'Puck', 'Fenrir', 'Leda', 'Zephyr', 'Kore']);
+const VOICE_MIGRATION: Record<string, string> = {
+  Algieba: 'Charon',
+  Umbriel: 'Charon',
+  Achird: 'Orus',
+  Sulafat: 'Aoede',
+  Vindemiatrix: 'Aoede',
+  Despina: 'Leda'
+};
 
 interface AppState {
   mode: LanguageMode;
@@ -110,7 +120,7 @@ const state: AppState = {
   geminiModel: 'gemini-3.1-flash-lite',
   ttsEngine: 'neural',
   iosVoiceName: '',
-  neuralVoice: 'Algieba',
+  neuralVoice: 'Charon',
   voiceStyle: 'dub',
   rate: 1.0,
   intervalMs: 1000,
@@ -127,6 +137,7 @@ const state: AppState = {
   serverConfig: {
     backendAvailable: false,
     serverKeyConfigured: false,
+    cloudTtsAvailable: false,
     streamingTtsAvailable: false,
     apiBaseUrl: '',
     isCloudflareProxy: false
@@ -221,6 +232,7 @@ let serverConfigPromise: Promise<ServerConfig> | null = null;
 let lastOcrAttemptAt = 0;
 let lastOcrWasEmpty = true;
 let rateLimitPauseUntil = 0;
+let savedOcrCalls = 0;
 
 async function ensureServerConfig(forceRefresh = false): Promise<ServerConfig> {
   if (!forceRefresh && state.serverConfig.backendAvailable && state.serverConfig.serverKeyConfigured) {
@@ -341,7 +353,11 @@ function loadPrefs(): void {
       }
       if (p.ttsEngine === 'ios' || p.ttsEngine === 'neural') state.ttsEngine = p.ttsEngine;
       if (typeof p.iosVoiceName === 'string') state.iosVoiceName = p.iosVoiceName;
-      if (typeof p.neuralVoice === 'string' && p.neuralVoice) state.neuralVoice = p.neuralVoice;
+      if (typeof p.neuralVoice === 'string' && p.neuralVoice) {
+        state.neuralVoice = VALID_CHIRP_VOICES.has(p.neuralVoice)
+          ? p.neuralVoice
+          : VOICE_MIGRATION[p.neuralVoice] || 'Charon';
+      }
       if (
         p.voiceStyle === 'dub' ||
         p.voiceStyle === 'warm' ||
@@ -368,12 +384,20 @@ function loadPrefs(): void {
       return;
     }
 
-    // Migrate saved API key & ROI from v3 while upgrading to pleasant neural voice defaults
+    // Migrate v4 prefs: keep ROI, mode, speed, interval — but switch expensive 3.5-flash-lite to cheaper 3.1-flash-lite & Chirp 3 HD voice
     const legacyRaw = localStorage.getItem(LEGACY_PREFS_KEY);
     if (!legacyRaw) return;
     const legacy = JSON.parse(legacyRaw) as Partial<AppState>;
     if (legacy.mode === 'en_ru' || legacy.mode === 'ru_only') state.mode = legacy.mode;
-    if (typeof legacy.customApiKey === 'string') state.customApiKey = legacy.customApiKey;
+    if (typeof legacy.rate === 'number' && legacy.rate >= 0.8 && legacy.rate <= 1.6) state.rate = legacy.rate;
+    if (typeof legacy.intervalMs === 'number' && legacy.intervalMs >= 400 && legacy.intervalMs <= 2000) {
+      state.intervalMs = legacy.intervalMs;
+    }
+    if (typeof legacy.neuralVoice === 'string' && legacy.neuralVoice) {
+      state.neuralVoice = VALID_CHIRP_VOICES.has(legacy.neuralVoice)
+        ? legacy.neuralVoice
+        : VOICE_MIGRATION[legacy.neuralVoice] || 'Charon';
+    }
     if (
       legacy.roi &&
       typeof legacy.roi.x === 'number' &&
@@ -758,14 +782,28 @@ async function processFrame(force: boolean): Promise<void> {
     return;
   }
 
-  // Quota saver: skip Gemini call if frame didn't change,
-  // EXCEPT periodically re-check every 1.8s so short subtitle swaps on static scenes are never missed
-  const shouldRefresh = Date.now() - lastOcrAttemptAt >= (lastOcrWasEmpty ? 2000 : 1800);
+  // Economy filter #1 ($0 local check): skip sending empty gameplay/dark frames with no text-like strokes
+  if (!force && !captured.hasText) {
+    savedOcrCalls++;
+    state.lastFrameSig = null;
+    lastOcrWasEmpty = true;
+    el.cropMetaText.textContent = `${captured.width}×${captured.height} · нет текста (эконом: ${savedOcrCalls})`;
+    if (state.running) setStatus('Жду субтитры...', 'bg-emerald-400', true);
+    return;
+  }
+
+  // Economy filter #2: only call Gemini when high-contrast letter strokes actually changed
+  // (gentle periodic check: 3.5s if empty/focusing, 6s if subtitle already read)
+  const refreshInterval = lastOcrWasEmpty ? 3500 : 6000;
+  const shouldRefresh = Date.now() - lastOcrAttemptAt >= refreshInterval;
   if (!force && !shouldRefresh && !hasFrameChanged(state.lastFrameSig, captured.signature)) {
+    savedOcrCalls++;
+    el.cropMetaText.textContent = `${captured.width}×${captured.height} · без изменений (эконом: ${savedOcrCalls})`;
     return;
   }
   state.lastFrameSig = captured.signature;
   lastOcrAttemptAt = Date.now();
+  el.cropMetaText.textContent = `${captured.width}×${captured.height} · сэкономлено: ${savedOcrCalls}`;
 
   if (!hasUsableApiKey()) {
     await ensureServerConfig(false);
