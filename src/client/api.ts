@@ -7,6 +7,7 @@ export type GeminiModelId =
   | 'gemini-3.5-flash-lite';
 
 export type VoiceStyleId = 'dub' | 'warm' | 'action' | 'calm';
+export type CloudTtsProvider = 'chirp3' | 'wavenet';
 
 export const DEFAULT_PROXY_URL = 'https://gamedub-ai-api.savcov89.workers.dev';
 
@@ -521,13 +522,14 @@ export interface NeuralTtsAudioResult {
 export async function fetchNeuralTtsAudio(params: {
   text: string;
   voice: string;
+  provider?: CloudTtsProvider;
   style?: VoiceStyleId;
   rate?: number;
   customApiKey: string;
   serverConfig: ServerConfig;
   signal?: AbortSignal;
 }): Promise<NeuralTtsAudioResult> {
-  const { text, voice, style = 'dub', rate = 1.0, customApiKey, serverConfig, signal } = params;
+  const { text, voice, provider = 'chirp3', style = 'dub', rate = 1.0, customApiKey, serverConfig, signal } = params;
 
   if (serverConfig.backendAvailable) {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -538,7 +540,7 @@ export async function fetchNeuralTtsAudio(params: {
     const resp = await fetch(apiEndpoint(serverConfig, '/api/tts'), {
       method: 'POST',
       headers,
-      body: JSON.stringify({ text, voice, style, rate }),
+      body: JSON.stringify({ text, voice, provider, style, rate }),
       signal
     });
     if (!resp.ok) {
@@ -549,8 +551,8 @@ export async function fetchNeuralTtsAudio(params: {
       throw formatGeminiHttpError(resp.status, payload.error || 'Ошибка нейроголоса');
     }
     const rateApplied = resp.headers.get('X-TTS-Rate-Applied') === '1';
-    const provider = resp.headers.get('X-TTS-Provider') || 'gemini-tts';
-    return { buffer: await resp.arrayBuffer(), rateApplied, provider };
+    const resolvedProvider = resp.headers.get('X-TTS-Provider') || 'gemini-tts';
+    return { buffer: await resp.arrayBuffer(), rateApplied, provider: resolvedProvider };
   }
 
   const blob = await fetchNeuralTtsWav({ text, voice, style, customApiKey, serverConfig, signal });

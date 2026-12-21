@@ -7,11 +7,12 @@ import {
 } from './api';
 import { timeStretchAudioBuffer, wsolaTimeStretchChannel } from './timeStretch';
 
-export type TtsEngine = 'ios' | 'neural';
+export type TtsEngine = 'ios' | 'wavenet' | 'neural';
 
 export interface TtsOptions {
   engine: TtsEngine;
   iosVoiceName: string;
+  wavenetVoice: string;
   neuralVoice: string;
   voiceStyle: VoiceStyleId;
   rate: number;
@@ -97,17 +98,37 @@ export class SpeechController {
     return this.cachedVoices;
   }
 
+  getVoiceId(v: SpeechSynthesisVoice): string {
+    return v.voiceURI || `${v.name}|${v.lang}`;
+  }
+
+  formatIosVoiceLabel(v: SpeechSynthesisVoice): string {
+    const uri = (v.voiceURI || '').toLowerCase();
+    const name = v.name || 'Голос';
+    const hasQualityInName = /премиум|premium|улучшен|enhanced|compact|стандарт|siri/i.test(name);
+    let badge = '';
+    if (!hasQualityInName) {
+      if (uri.includes('premium')) badge = 'Премиум';
+      else if (uri.includes('enhanced')) badge = 'Улучшенный';
+      else if (uri.includes('siri')) badge = 'Siri';
+      else if (uri.includes('compact')) badge = 'Стандартный';
+    }
+    return badge ? `${name} — ${badge} (${v.lang})` : `${name} (${v.lang})`;
+  }
+
   getRussianVoices(): SpeechSynthesisVoice[] {
     const all = this.getVoices();
     const ru = all.filter((v) => (v.lang || '').toLowerCase().startsWith('ru'));
-    // Prefer Siri / Premium / Enhanced voices first on iOS & macOS
+    // Prefer Siri / Premium / Enhanced voices first on iOS & macOS (check both name and voiceURI)
     ru.sort((a, b) => {
       const score = (v: SpeechSynthesisVoice) => {
+        const meta = `${v.name} ${v.voiceURI || ''}`;
         let s = 0;
-        if (/siri/i.test(v.name)) s += 5;
-        if (/premium/i.test(v.name)) s += 4;
-        if (/enhanced|улучшен/i.test(v.name)) s += 3;
-        if (/milena|katya|yuri|милена|катя|юрий/i.test(v.name)) s += 2;
+        if (/siri/i.test(meta)) s += 6;
+        if (/premium/i.test(meta)) s += 5;
+        if (/enhanced|улучшен/i.test(meta)) s += 4;
+        if (/compact/i.test(meta)) s -= 2;
+        if (/milena|katya|yuri|милена|катя|юрий/i.test(meta)) s += 2;
         if (v.localService) s += 1;
         return s;
       };
@@ -201,7 +222,7 @@ export class SpeechController {
     const clean = text.trim();
     if (!clean || opts.muted) return;
 
-    if (opts.engine === 'neural') {
+    if (opts.engine === 'neural' || opts.engine === 'wavenet') {
       void this.speakNeural(clean, opts);
     } else {
       this.speakIos(clean, opts);
@@ -236,13 +257,19 @@ export class SpeechController {
       utter.rate = Math.min(1.8, Math.max(0.8, opts.rate));
       utter.pitch = 0.96;
 
-      const voices = this.getVoices();
+      const ruVoices = this.getRussianVoices();
+      const allVoices = this.getVoices();
       let chosen: SpeechSynthesisVoice | undefined;
       if (opts.iosVoiceName) {
-        chosen = voices.find((v) => v.name === opts.iosVoiceName);
+        // Match exact voiceURI first so Enhanced vs Compact with identical .name work properly
+        chosen =
+          ruVoices.find((v) => this.getVoiceId(v) === opts.iosVoiceName) ||
+          allVoices.find((v) => this.getVoiceId(v) === opts.iosVoiceName) ||
+          ruVoices.find((v) => v.name === opts.iosVoiceName) ||
+          allVoices.find((v) => v.name === opts.iosVoiceName);
       }
       if (!chosen) {
-        chosen = this.getRussianVoices()[0];
+        chosen = ruVoices[0];
       }
       if (chosen) {
         utter.voice = chosen;
@@ -556,11 +583,15 @@ export class SpeechController {
     this.neuralPlaying = true;
 
     try {
-      const voice = opts.neuralVoice || 'Charon';
+      const isWavenet = opts.engine === 'wavenet';
+      const voice = isWavenet
+        ? opts.wavenetVoice || 'ru-RU-Wavenet-D'
+        : opts.neuralVoice || 'Charon';
       const style = opts.voiceStyle || 'dub';
-      const useCloudChirp = opts.serverConfig.backendAvailable && opts.serverConfig.cloudTtsAvailable;
-      const cacheKey = useCloudChirp
-        ? `chirp|${voice}|${opts.rate.toFixed(2)}|${text}`
+      const useCloudTts = opts.serverConfig.backendAvailable && opts.serverConfig.cloudTtsAvailable;
+      const cloudProvider = isWavenet ? 'wavenet' : 'chirp3';
+      const cacheKey = useCloudTts
+        ? `${cloudProvider}|${voice}|${opts.rate.toFixed(2)}|${text}`
         : `${voice}|${style}|${text}`;
 
       // 1. Instant 0ms replay from cache
@@ -568,18 +599,19 @@ export class SpeechController {
       if (cached) {
         await this.playCachedFloat32(
           cached,
-          useCloudChirp ? 1.0 : opts.rate,
+          useCloudTts ? 1.0 : opts.rate,
           controller.signal,
           opts.onPlaybackChange
         );
         return;
       }
 
-      // 2. Primary: Google Cloud Chirp 3: HD MP3 (~0.8s, 1000 RPM, native pitch-perfect speakingRate)
-      if (useCloudChirp) {
+      // 2. Primary: Google Cloud TTS MP3 (Wavenet ~0.25-0.35s or Chirp 3: HD ~0.8-1.5s, 1000 RPM)
+      if (useCloudTts) {
         const res = await fetchNeuralTtsAudio({
           text,
           voice,
+          provider: cloudProvider,
           style,
           rate: opts.rate,
           customApiKey: opts.customApiKey,

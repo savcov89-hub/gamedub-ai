@@ -240,12 +240,15 @@
       <!-- TTS Engine Switcher -->
       <div class="flex flex-col gap-1.5">
         <label class="text-xs font-semibold text-slate-200">Движок озвучки</label>
-        <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-900 border border-white/10">
-          <button id="ttsEngineNeuralBtn" type="button" class="py-2 px-2 rounded-lg text-xs font-semibold transition bg-cyan-400 text-slate-950">
-            Нейроголос (приятнее)
+        <div class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-900 border border-white/10">
+          <button id="ttsEngineWavenetBtn" type="button" class="py-2 px-1.5 rounded-lg text-[11px] font-semibold transition text-slate-400 hover:text-white">
+            Быстрый (Wavenet)
           </button>
-          <button id="ttsEngineIosBtn" type="button" class="py-2 px-2 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white">
-            Голос iOS (мгновенно)
+          <button id="ttsEngineNeuralBtn" type="button" class="py-2 px-1.5 rounded-lg text-[11px] font-semibold transition bg-cyan-400 text-slate-950">
+            Кино (Chirp 3)
+          </button>
+          <button id="ttsEngineIosBtn" type="button" class="py-2 px-1.5 rounded-lg text-[11px] font-semibold transition text-slate-400 hover:text-white">
+            iOS (0 мс)
           </button>
         </div>
       </div>
@@ -259,8 +262,27 @@
           </button>
         </div>
         <select id="voiceSelect" class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400">
-          <option value="">Автовыбор (Siri / улучшенный)</option>
+          <option value="">Автовыбор (лучший русский)</option>
         </select>
+        <p class="text-[11px] text-slate-400">Офлайн-голос iPhone (0 мс). Выбирайте «Улучшенный», если он скачан в настройках iOS.</p>
+      </div>
+
+      <!-- Fast Google Wavenet Voice Selector -->
+      <div id="wavenetVoiceGroup" class="hidden flex flex-col gap-2">
+        <div class="flex items-center justify-between">
+          <label for="wavenetVoiceSelect" class="text-xs font-semibold text-slate-200">Быстрый нейроголос (Google Wavenet)</label>
+          <button id="testWavenetVoiceBtn" type="button" class="text-[11px] text-cyan-400 hover:text-cyan-300 font-semibold">
+            Тест голоса
+          </button>
+        </div>
+        <select id="wavenetVoiceSelect" class="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400">
+          <option value="ru-RU-Wavenet-D">Мужской — уверенный (Wavenet-D)</option>
+          <option value="ru-RU-Wavenet-B">Мужской — мягкий (Wavenet-B)</option>
+          <option value="ru-RU-Wavenet-C">Женский — тёплый (Wavenet-C)</option>
+          <option value="ru-RU-Wavenet-A">Женский — чёткий (Wavenet-A)</option>
+          <option value="ru-RU-Wavenet-E">Женский — спокойный (Wavenet-E)</option>
+        </select>
+        <p class="text-[11px] text-slate-400">Google Cloud Wavenet (~0.25–0.35 с, в 3–4× быстрее Chirp 3, 1 млн символов/мес бесплатно).</p>
       </div>
 
       <!-- Neural Voice Selector -->

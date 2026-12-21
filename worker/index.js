@@ -65,6 +65,21 @@ const CHIRP3_VOICE_ALIASES = {
   Despina: 'Leda'
 };
 
+const WAVENET_VOICES = new Set([
+  'ru-RU-Wavenet-A',
+  'ru-RU-Wavenet-B',
+  'ru-RU-Wavenet-C',
+  'ru-RU-Wavenet-D',
+  'ru-RU-Wavenet-E'
+]);
+
+function resolveWavenetVoice(voice) {
+  const clean = typeof voice === 'string' ? voice.trim() : '';
+  if (WAVENET_VOICES.has(clean)) return clean;
+  if (/^[A-E]$/i.test(clean)) return `ru-RU-Wavenet-${clean.toUpperCase()}`;
+  return 'ru-RU-Wavenet-D';
+}
+
 function resolveChirp3Voice(voice) {
   const clean = typeof voice === 'string' ? voice.trim() : '';
   if (CHIRP3_VOICES.has(clean)) return clean;
@@ -72,9 +87,7 @@ function resolveChirp3Voice(voice) {
   return 'Charon';
 }
 
-async function performCloudChirpTts({ text, voice = 'Charon', rate = 1.0, apiKey }) {
-  const chirpName = resolveChirp3Voice(voice);
-  const fullVoiceName = `ru-RU-Chirp3-HD-${chirpName}`;
+async function performCloudTts({ text, fullVoiceName, provider, rate = 1.0, apiKey }) {
   const numericRate = Number(rate);
   const speakingRate = Number.isFinite(numericRate) ? Math.min(1.6, Math.max(0.75, numericRate)) : 1.0;
 
@@ -119,9 +132,31 @@ async function performCloudChirpTts({ text, voice = 'Charon', rate = 1.0, apiKey
     bytes: base64ToUint8Array(json.audioContent),
     contentType: 'audio/mpeg',
     model: fullVoiceName,
-    provider: 'cloud-chirp3-hd',
+    provider,
     rateApplied: true
   };
+}
+
+async function performCloudChirpTts({ text, voice = 'Charon', rate = 1.0, apiKey }) {
+  const chirpName = resolveChirp3Voice(voice);
+  return performCloudTts({
+    text,
+    fullVoiceName: `ru-RU-Chirp3-HD-${chirpName}`,
+    provider: 'cloud-chirp3-hd',
+    rate,
+    apiKey
+  });
+}
+
+async function performCloudWavenetTts({ text, voice = 'ru-RU-Wavenet-D', rate = 1.0, apiKey }) {
+  const fullVoiceName = resolveWavenetVoice(voice);
+  return performCloudTts({
+    text,
+    fullVoiceName,
+    provider: 'cloud-wavenet',
+    rate,
+    apiKey
+  });
 }
 
 const STATIC_ALLOWED_ORIGINS = new Set([
@@ -801,22 +836,32 @@ export default {
         const requestedVoice = typeof body.voice === 'string' ? body.voice.trim() : 'Charon';
         const requestedStyle = typeof body.style === 'string' ? body.style.trim() : 'dub';
         const requestedRate = typeof body.rate === 'number' ? body.rate : 1.0;
+        const requestedProvider = typeof body.provider === 'string' ? body.provider.trim().toLowerCase() : 'chirp3';
 
         let result = null;
-        // 1. Primary: Google Cloud Chirp 3: HD (~0.8s MP3, 1000 RPM, 1M free chars/mo + Welcome credit)
+        // 1. Primary: Google Cloud TTS (Wavenet ~0.25-0.35s or Chirp 3: HD ~0.8-1.5s, 1000 RPM, 1M free chars/mo)
         if (cloudTtsKey) {
-          const cloudRes = await performCloudChirpTts({
-            text,
-            voice: requestedVoice,
-            rate: requestedRate,
-            apiKey: cloudTtsKey
-          });
+          const cloudRes =
+            requestedProvider === 'wavenet'
+              ? await performCloudWavenetTts({
+                  text,
+                  voice: requestedVoice,
+                  rate: requestedRate,
+                  apiKey: cloudTtsKey
+                })
+              : await performCloudChirpTts({
+                  text,
+                  voice: requestedVoice,
+                  rate: requestedRate,
+                  apiKey: cloudTtsKey
+                });
           if (cloudRes.ok) {
             result = cloudRes;
           } else {
             console.warn(
               JSON.stringify({
                 event: 'cloud_tts_fallback',
+                provider: requestedProvider,
                 status: cloudRes.status,
                 error: cloudRes.error
               })

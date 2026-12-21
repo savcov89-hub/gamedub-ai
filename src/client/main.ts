@@ -67,6 +67,13 @@ const LEGACY_PREFS_KEY = 'gamedub_ai_prefs_v4';
 const MAX_HISTORY = 10;
 
 const VALID_CHIRP_VOICES = new Set(['Charon', 'Orus', 'Aoede', 'Puck', 'Fenrir', 'Leda', 'Zephyr', 'Kore']);
+const VALID_WAVENET_VOICES = new Set([
+  'ru-RU-Wavenet-D',
+  'ru-RU-Wavenet-B',
+  'ru-RU-Wavenet-C',
+  'ru-RU-Wavenet-A',
+  'ru-RU-Wavenet-E'
+]);
 const VOICE_MIGRATION: Record<string, string> = {
   Algieba: 'Charon',
   Umbriel: 'Charon',
@@ -89,6 +96,7 @@ interface AppState {
   geminiModel: GeminiModelId;
   ttsEngine: TtsEngine;
   iosVoiceName: string;
+  wavenetVoice: string;
   neuralVoice: string;
   voiceStyle: VoiceStyleId;
   rate: number;
@@ -120,6 +128,7 @@ const state: AppState = {
   geminiModel: 'gemini-3.1-flash-lite',
   ttsEngine: 'neural',
   iosVoiceName: '',
+  wavenetVoice: 'ru-RU-Wavenet-D',
   neuralVoice: 'Charon',
   voiceStyle: 'dub',
   rate: 1.0,
@@ -203,13 +212,17 @@ const el = {
   proxyUrlInput: byId<HTMLInputElement>('proxyUrlInput'),
   geminiModelSelect: byId<HTMLSelectElement>('geminiModelSelect'),
   ttsEngineIosBtn: byId<HTMLButtonElement>('ttsEngineIosBtn'),
+  ttsEngineWavenetBtn: byId<HTMLButtonElement>('ttsEngineWavenetBtn'),
   ttsEngineNeuralBtn: byId<HTMLButtonElement>('ttsEngineNeuralBtn'),
   iosVoiceGroup: byId<HTMLDivElement>('iosVoiceGroup'),
+  wavenetVoiceGroup: byId<HTMLDivElement>('wavenetVoiceGroup'),
   neuralVoiceGroup: byId<HTMLDivElement>('neuralVoiceGroup'),
   voiceSelect: byId<HTMLSelectElement>('voiceSelect'),
+  wavenetVoiceSelect: byId<HTMLSelectElement>('wavenetVoiceSelect'),
   neuralVoiceSelect: byId<HTMLSelectElement>('neuralVoiceSelect'),
   voiceStyleSelect: byId<HTMLSelectElement>('voiceStyleSelect'),
   testVoiceBtn: byId<HTMLButtonElement>('testVoiceBtn'),
+  testWavenetVoiceBtn: byId<HTMLButtonElement>('testWavenetVoiceBtn'),
   testNeuralVoiceBtn: byId<HTMLButtonElement>('testNeuralVoiceBtn'),
   rateSlider: byId<HTMLInputElement>('rateSlider'),
   rateVal: byId<HTMLSpanElement>('rateVal'),
@@ -319,6 +332,7 @@ function savePrefs(): void {
         geminiModel: state.geminiModel,
         ttsEngine: state.ttsEngine,
         iosVoiceName: state.iosVoiceName,
+        wavenetVoice: state.wavenetVoice,
         neuralVoice: state.neuralVoice,
         voiceStyle: state.voiceStyle,
         rate: state.rate,
@@ -351,8 +365,13 @@ function loadPrefs(): void {
       ) {
         state.geminiModel = p.geminiModel;
       }
-      if (p.ttsEngine === 'ios' || p.ttsEngine === 'neural') state.ttsEngine = p.ttsEngine;
+      if (p.ttsEngine === 'ios' || p.ttsEngine === 'wavenet' || p.ttsEngine === 'neural') {
+        state.ttsEngine = p.ttsEngine;
+      }
       if (typeof p.iosVoiceName === 'string') state.iosVoiceName = p.iosVoiceName;
+      if (typeof p.wavenetVoice === 'string' && VALID_WAVENET_VOICES.has(p.wavenetVoice)) {
+        state.wavenetVoice = p.wavenetVoice;
+      }
       if (typeof p.neuralVoice === 'string' && p.neuralVoice) {
         state.neuralVoice = VALID_CHIRP_VOICES.has(p.neuralVoice)
           ? p.neuralVoice
@@ -414,13 +433,25 @@ function loadPrefs(): void {
 
 function populateVoices(): void {
   const list = speech.getRussianVoices();
-  el.voiceSelect.innerHTML = '<option value="">Автовыбор (русский)</option>';
+  el.voiceSelect.innerHTML = '<option value="">Автовыбор (лучший русский)</option>';
+  let matchedExact = false;
   for (const voice of list) {
     const opt = document.createElement('option');
-    opt.value = voice.name;
-    opt.textContent = `${voice.name} (${voice.lang})`;
-    if (voice.name === state.iosVoiceName) opt.selected = true;
+    const id = speech.getVoiceId(voice);
+    opt.value = id;
+    opt.textContent = speech.formatIosVoiceLabel(voice);
+    if (state.iosVoiceName && id === state.iosVoiceName) {
+      opt.selected = true;
+      matchedExact = true;
+    }
     el.voiceSelect.appendChild(opt);
+  }
+  // Back-compat: if user previously saved by voice.name, select the highest-ranked matching voice
+  if (state.iosVoiceName && !matchedExact) {
+    const fallback = list.find((v) => v.name === state.iosVoiceName);
+    if (fallback) {
+      el.voiceSelect.value = speech.getVoiceId(fallback);
+    }
   }
 }
 
@@ -428,6 +459,7 @@ function speakText(text: string): void {
   speech.speak(text, {
     engine: state.ttsEngine,
     iosVoiceName: state.iosVoiceName,
+    wavenetVoice: state.wavenetVoice,
     neuralVoice: state.neuralVoice,
     voiceStyle: state.voiceStyle,
     rate: state.rate,
@@ -1010,27 +1042,25 @@ function updateSourceButtons(): void {
 }
 
 function syncTtsEngineButtons(engine: TtsEngine): void {
-  if (engine === 'ios') {
-    el.ttsEngineIosBtn.className =
-      'py-2 px-2 rounded-lg text-xs font-semibold transition bg-cyan-400 text-slate-950';
-    el.ttsEngineNeuralBtn.className =
-      'py-2 px-2 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white';
-    el.iosVoiceGroup.classList.remove('hidden');
-    el.neuralVoiceGroup.classList.add('hidden');
-  } else {
-    el.ttsEngineNeuralBtn.className =
-      'py-2 px-2 rounded-lg text-xs font-semibold transition bg-cyan-400 text-slate-950';
-    el.ttsEngineIosBtn.className =
-      'py-2 px-2 rounded-lg text-xs font-semibold transition text-slate-400 hover:text-white';
-    el.neuralVoiceGroup.classList.remove('hidden');
-    el.iosVoiceGroup.classList.add('hidden');
-  }
+  const activeCls =
+    'py-2 px-1.5 rounded-lg text-[11px] font-semibold transition bg-cyan-400 text-slate-950';
+  const inactiveCls =
+    'py-2 px-1.5 rounded-lg text-[11px] font-semibold transition text-slate-400 hover:text-white';
+
+  el.ttsEngineWavenetBtn.className = engine === 'wavenet' ? activeCls : inactiveCls;
+  el.ttsEngineNeuralBtn.className = engine === 'neural' ? activeCls : inactiveCls;
+  el.ttsEngineIosBtn.className = engine === 'ios' ? activeCls : inactiveCls;
+
+  el.wavenetVoiceGroup.classList.toggle('hidden', engine !== 'wavenet');
+  el.neuralVoiceGroup.classList.toggle('hidden', engine !== 'neural');
+  el.iosVoiceGroup.classList.toggle('hidden', engine !== 'ios');
 }
 
 function syncSettingsUI(): void {
   el.apiKeyInput.value = state.customApiKey;
   el.proxyUrlInput.value = state.proxyUrl;
   el.geminiModelSelect.value = state.geminiModel;
+  el.wavenetVoiceSelect.value = state.wavenetVoice;
   el.neuralVoiceSelect.value = state.neuralVoice;
   el.voiceStyleSelect.value = state.voiceStyle;
   el.rateSlider.value = String(state.rate);
@@ -1041,11 +1071,19 @@ function syncSettingsUI(): void {
   el.previewToggle.checked = state.showCropPreview;
   el.cropPreviewWrap.classList.toggle('hidden', !state.showCropPreview);
   el.modelBadge.textContent = state.geminiModel;
-  el.ttsBadge.textContent = state.ttsEngine === 'neural' ? 'Нейро' : 'iOS';
-  el.ttsBadge.className =
-    state.ttsEngine === 'neural'
-      ? 'px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-cyan-400/15 text-cyan-300 border border-cyan-400/30 active:scale-95 transition'
-      : 'px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-white/8 text-slate-300 border border-white/15 active:scale-95 transition';
+  if (state.ttsEngine === 'wavenet') {
+    el.ttsBadge.textContent = 'Быстрый';
+    el.ttsBadge.className =
+      'px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-400/15 text-emerald-300 border border-emerald-400/30 active:scale-95 transition';
+  } else if (state.ttsEngine === 'neural') {
+    el.ttsBadge.textContent = 'Кино';
+    el.ttsBadge.className =
+      'px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-cyan-400/15 text-cyan-300 border border-cyan-400/30 active:scale-95 transition';
+  } else {
+    el.ttsBadge.textContent = 'iOS';
+    el.ttsBadge.className =
+      'px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-white/8 text-slate-300 border border-white/15 active:scale-95 transition';
+  }
   syncTtsEngineButtons(state.ttsEngine);
   updateKeyIndicators();
 }
@@ -1152,6 +1190,10 @@ el.ttsEngineIosBtn.addEventListener('click', () => {
   pendingTtsEngine = 'ios';
   syncTtsEngineButtons('ios');
 });
+el.ttsEngineWavenetBtn.addEventListener('click', () => {
+  pendingTtsEngine = 'wavenet';
+  syncTtsEngineButtons('wavenet');
+});
 el.ttsEngineNeuralBtn.addEventListener('click', () => {
   pendingTtsEngine = 'neural';
   syncTtsEngineButtons('neural');
@@ -1165,17 +1207,24 @@ el.intervalSlider.addEventListener('input', (e) => {
   el.intervalVal.textContent = `${(e.target as HTMLInputElement).value} мс`;
 });
 
-// Quick 1-tap Neural <-> iOS toggle right in the header
+// Quick 1-tap Wavenet -> Chirp 3 -> iOS cycle right in the header
 el.ttsBadge.addEventListener('click', () => {
-  state.ttsEngine = state.ttsEngine === 'neural' ? 'ios' : 'neural';
+  const nextOrder: Record<TtsEngine, TtsEngine> = {
+    wavenet: 'neural',
+    neural: 'ios',
+    ios: 'wavenet'
+  };
+  state.ttsEngine = nextOrder[state.ttsEngine];
   pendingTtsEngine = state.ttsEngine;
   syncSettingsUI();
   savePrefs();
-  showToast(
-    state.ttsEngine === 'neural'
-      ? `Включён живой нейроголос (${state.neuralVoice})`
-      : 'Включён быстрый голос iOS'
-  );
+  if (state.ttsEngine === 'wavenet') {
+    showToast(`Быстрый нейроголос (${state.wavenetVoice.replace('ru-RU-', '')})`);
+  } else if (state.ttsEngine === 'neural') {
+    showToast(`Кинодубляж Chirp 3 (${state.neuralVoice})`);
+  } else {
+    showToast('Включён мгновенный голос iOS (0 мс)');
+  }
 });
 
 el.testVoiceBtn.addEventListener('click', () => {
@@ -1183,6 +1232,7 @@ el.testVoiceBtn.addEventListener('click', () => {
   speech.speak('Проверка озвучки GameDub. Эй, с дороги, я опаздываю на дело!', {
     engine: 'ios',
     iosVoiceName: el.voiceSelect.value,
+    wavenetVoice: el.wavenetVoiceSelect.value,
     neuralVoice: el.neuralVoiceSelect.value,
     voiceStyle: el.voiceStyleSelect.value as VoiceStyleId,
     rate: parseFloat(el.rateSlider.value),
@@ -1193,6 +1243,29 @@ el.testVoiceBtn.addEventListener('click', () => {
   });
 });
 
+el.testWavenetVoiceBtn.addEventListener('click', () => {
+  speech.unlockIosAudio();
+  const key = el.apiKeyInput.value.trim() || state.customApiKey;
+  if (!key && !state.serverConfig.serverKeyConfigured) {
+    showToast('Сначала добавьте Gemini API Key в Настройки или секреты Cloudflare');
+    return;
+  }
+  showToast('Тестирую быстрый голос Wavenet...');
+  speech.speak('Эй! С дороги, я опаздываю на дело!', {
+    engine: 'wavenet',
+    iosVoiceName: el.voiceSelect.value,
+    wavenetVoice: el.wavenetVoiceSelect.value,
+    neuralVoice: el.neuralVoiceSelect.value,
+    voiceStyle: el.voiceStyleSelect.value as VoiceStyleId,
+    rate: parseFloat(el.rateSlider.value),
+    interrupt: true,
+    muted: false,
+    customApiKey: key,
+    serverConfig: state.serverConfig,
+    onFallbackToast: (msg) => showToast(msg)
+  });
+});
+
 el.testNeuralVoiceBtn.addEventListener('click', () => {
   speech.unlockIosAudio();
   const key = el.apiKeyInput.value.trim() || state.customApiKey;
@@ -1200,10 +1273,11 @@ el.testNeuralVoiceBtn.addEventListener('click', () => {
     showToast('Сначала добавьте Gemini API Key в Настройки или секреты Cloudflare');
     return;
   }
-  showToast('Генерирую нейроголос...');
+  showToast('Генерирую нейроголос Chirp 3...');
   speech.speak('Эй! С дороги, я опаздываю на дело!', {
     engine: 'neural',
     iosVoiceName: el.voiceSelect.value,
+    wavenetVoice: el.wavenetVoiceSelect.value,
     neuralVoice: el.neuralVoiceSelect.value,
     voiceStyle: el.voiceStyleSelect.value as VoiceStyleId,
     rate: parseFloat(el.rateSlider.value),
@@ -1223,6 +1297,7 @@ el.saveSettingsBtn.addEventListener('click', async () => {
   state.geminiModel = el.geminiModelSelect.value as GeminiModelId;
   state.ttsEngine = pendingTtsEngine;
   state.iosVoiceName = el.voiceSelect.value;
+  state.wavenetVoice = el.wavenetVoiceSelect.value;
   state.neuralVoice = el.neuralVoiceSelect.value;
   state.voiceStyle = el.voiceStyleSelect.value as VoiceStyleId;
   state.rate = parseFloat(el.rateSlider.value);
