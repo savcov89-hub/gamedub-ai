@@ -1209,6 +1209,7 @@ el.intervalSlider.addEventListener('input', (e) => {
 
 // Quick 1-tap Wavenet -> Chirp 3 -> iOS cycle right in the header
 el.ttsBadge.addEventListener('click', () => {
+  speech.unlockIosAudio(true);
   const nextOrder: Record<TtsEngine, TtsEngine> = {
     wavenet: 'neural',
     neural: 'ios',
@@ -1228,7 +1229,7 @@ el.ttsBadge.addEventListener('click', () => {
 });
 
 el.testVoiceBtn.addEventListener('click', () => {
-  speech.unlockIosAudio();
+  speech.unlockIosAudio(true);
   speech.speak('Проверка озвучки GameDub. Эй, с дороги, я опаздываю на дело!', {
     engine: 'ios',
     iosVoiceName: el.voiceSelect.value,

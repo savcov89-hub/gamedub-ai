@@ -156,7 +156,7 @@ export class SpeechController {
    * Uses Web Audio API (AudioContext) instead of <audio> so iOS Safari NEVER pauses
    * the live getUserMedia <video> camera stream during TTS playback.
    */
-  unlockIosAudio(): void {
+  unlockIosAudio(skipSpeechSynthesis = false): void {
     try {
       const ctx = this.getOrCreateAudioContext();
       if (ctx) {
@@ -174,14 +174,17 @@ export class SpeechController {
       // ignore Web Audio unlock errors
     }
 
-    if ('speechSynthesis' in window) {
+    if (!skipSpeechSynthesis && 'speechSynthesis' in window) {
       try {
-        window.speechSynthesis.cancel();
-        const silent = new SpeechSynthesisUtterance(' ');
-        silent.lang = 'ru-RU';
-        silent.volume = 0;
-        silent.rate = 1.0;
-        window.speechSynthesis.speak(silent);
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+        if (!window.speechSynthesis.speaking) {
+          const silent = new SpeechSynthesisUtterance('');
+          silent.lang = 'ru-RU';
+          silent.volume = 0;
+          window.speechSynthesis.speak(silent);
+        }
       } catch {
         // ignore iOS restrictions
       }
@@ -246,38 +249,90 @@ export class SpeechController {
     }
   }
 
-  private speakIos(text: string, opts: TtsOptions): void {
+  private speakIos(text: string, opts: TtsOptions, forceDefaultVoice = false): void {
     if (!('speechSynthesis' in window)) return;
     try {
-      if (opts.interrupt) {
-        window.speechSynthesis.cancel();
+      const synth = window.speechSynthesis;
+      if (opts.interrupt && (synth.speaking || synth.pending)) {
+        synth.cancel();
       }
+      if (synth.paused) {
+        synth.resume();
+      }
+
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = 'ru-RU';
       utter.rate = Math.min(1.8, Math.max(0.8, opts.rate));
       utter.pitch = 0.96;
 
-      const ruVoices = this.getRussianVoices();
-      const allVoices = this.getVoices();
       let chosen: SpeechSynthesisVoice | undefined;
-      if (opts.iosVoiceName) {
-        // Match exact voiceURI first so Enhanced vs Compact with identical .name work properly
-        chosen =
-          ruVoices.find((v) => this.getVoiceId(v) === opts.iosVoiceName) ||
-          allVoices.find((v) => this.getVoiceId(v) === opts.iosVoiceName) ||
-          ruVoices.find((v) => v.name === opts.iosVoiceName) ||
-          allVoices.find((v) => v.name === opts.iosVoiceName);
+      if (!forceDefaultVoice) {
+        const ruVoices = this.getRussianVoices();
+        const allVoices = this.getVoices();
+        if (opts.iosVoiceName) {
+          // Match exact voiceURI first so Enhanced vs Compact with identical .name work properly
+          chosen =
+            ruVoices.find((v) => this.getVoiceId(v) === opts.iosVoiceName) ||
+            allVoices.find((v) => this.getVoiceId(v) === opts.iosVoiceName) ||
+            ruVoices.find((v) => v.name === opts.iosVoiceName) ||
+            allVoices.find((v) => v.name === opts.iosVoiceName);
+        }
+        if (!chosen) {
+          chosen = ruVoices[0];
+        }
+        if (chosen) {
+          utter.voice = chosen;
+        }
       }
-      if (!chosen) {
-        chosen = ruVoices[0];
+
+      let started = false;
+      let retried = false;
+      const retryWithDefault = () => {
+        if (retried || forceDefaultVoice || !chosen) return;
+        retried = true;
+        try {
+          synth.cancel();
+        } catch {
+          // ignore
+        }
+        this.speakIos(text, { ...opts, interrupt: false }, true);
+      };
+
+      // iOS WebKit bug: enhanced voiceURI can silently stall without firing onstart/onerror
+      const watchdog =
+        !forceDefaultVoice && chosen
+          ? window.setTimeout(() => {
+              if (!started && !synth.speaking) {
+                retryWithDefault();
+              }
+            }, 650)
+          : null;
+
+      const clearWatchdog = () => {
+        if (watchdog !== null) window.clearTimeout(watchdog);
+      };
+
+      utter.onstart = () => {
+        started = true;
+        clearWatchdog();
+        opts.onPlaybackChange?.(true);
+      };
+      utter.onend = () => {
+        clearWatchdog();
+        opts.onPlaybackChange?.(false);
+      };
+      utter.onerror = () => {
+        clearWatchdog();
+        opts.onPlaybackChange?.(false);
+        if (!started) {
+          retryWithDefault();
+        }
+      };
+
+      synth.speak(utter);
+      if (synth.paused) {
+        synth.resume();
       }
-      if (chosen) {
-        utter.voice = chosen;
-      }
-      utter.onstart = () => opts.onPlaybackChange?.(true);
-      utter.onend = () => opts.onPlaybackChange?.(false);
-      utter.onerror = () => opts.onPlaybackChange?.(false);
-      window.speechSynthesis.speak(utter);
     } catch {
       // ignore speech synthesis errors
     }
